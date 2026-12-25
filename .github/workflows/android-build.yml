@@ -28,7 +28,7 @@ jobs:
         with:
           validate-wrappers: false
 
-      - name: Verify project wrapper and restore repo debug keystore
+      - name: Verify Gradle wrapper
         run: |
           if [ ! -f "./gradlew" ]; then
             echo "::error::Missing Gradle wrapper script (./gradlew)."
@@ -40,20 +40,25 @@ jobs:
           fi
           chmod +x ./gradlew
 
-          # app/build.gradle.kts expects ./debug.keystore (which is gitignored).
-          # Restore the repository's existing debug.keystore.base64 if present.
-          if [ ! -f "./debug.keystore" ]; then
-            if [ -f "./debug.keystore.base64" ]; then
-              echo "Restoring existing debug.keystore from debug.keystore.base64..."
-              base64 --decode ./debug.keystore.base64 > ./debug.keystore
-            else
-              echo "::error::Neither debug.keystore nor debug.keystore.base64 was found in the repository root."
-              exit 1
-            fi
-          fi
-
       - name: Build Debug APK
-        run: ./gradlew assembleDebug --stacktrace --info
+        run: |
+          # Use Android Gradle's built-in default debug signing in CI without
+          # modifying the project's Gradle files or requiring any keystore file.
+          INIT_SCRIPT="$RUNNER_TEMP/default-debug-signing.init.gradle"
+          cat <<'EOF' > "$INIT_SCRIPT"
+          allprojects { project ->
+            project.plugins.withId("com.android.application") {
+              def androidComponents = project.extensions.findByName("androidComponents")
+              if (androidComponents != null) {
+                androidComponents.finalizeDsl { android ->
+                  android.buildTypes.getByName("debug").signingConfig =
+                    android.signingConfigs.getByName("debug")
+                }
+              }
+            }
+          }
+          EOF
+          ./gradlew assembleDebug --init-script "$INIT_SCRIPT" --stacktrace --info
 
       - name: Verify generated APK
         run: |
