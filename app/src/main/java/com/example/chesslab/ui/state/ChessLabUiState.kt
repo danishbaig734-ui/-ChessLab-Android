@@ -53,7 +53,6 @@ data class ChessLabUiState(
     val stockfishState: StockfishState = StockfishState.Idle,
     val stockfishConfig: StockfishEngineConfig = StockfishEngineConfig(),
     val stockfishDeviceAbi: String? = null,
-    val stockfishCustomUrl: String = "",
     val stockfishAutoAnalyze: Boolean = false,
     val moveClassifications: Map<Int, MoveClassification> = emptyMap(),
     val lastMoveClassification: MoveClassification? = null,

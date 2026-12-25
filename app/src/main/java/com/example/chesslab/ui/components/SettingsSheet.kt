@@ -47,13 +47,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Button
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import com.example.R
 import com.example.chesslab.audio.SoundEvent
 import com.example.chesslab.chess.analysis.stockfish.StockfishEngineConfig
@@ -95,10 +89,8 @@ fun SettingsSheet(
     stockfishState: StockfishState = StockfishState.Idle,
     stockfishConfig: StockfishEngineConfig = StockfishEngineConfig(),
     stockfishDeviceAbi: String? = null,
-    stockfishCustomUrl: String = "",
     stockfishAutoAnalyze: Boolean = false,
-    onPrepareStockfish: (forceRedownload: Boolean) -> Unit = {},
-    onSaveStockfishUrl: (String) -> Unit = {},
+    onPrepareStockfish: () -> Unit = {},
     onToggleStockfishAutoAnalyze: () -> Unit = {},
     onStockfishSkillChange: (Int) -> Unit = {},
     onStockfishDepthChange: (Int) -> Unit = {},
@@ -147,10 +139,8 @@ fun SettingsSheet(
                 state = stockfishState,
                 config = stockfishConfig,
                 deviceAbi = stockfishDeviceAbi,
-                customUrl = stockfishCustomUrl,
                 autoAnalyze = stockfishAutoAnalyze,
                 onPrepare = onPrepareStockfish,
-                onSaveUrl = onSaveStockfishUrl,
                 onToggleAutoAnalyze = onToggleStockfishAutoAnalyze,
                 onSkillChange = onStockfishSkillChange,
                 onDepthChange = onStockfishDepthChange,
@@ -571,24 +561,17 @@ private fun StockfishEngineSection(
     state: StockfishState,
     config: StockfishEngineConfig,
     deviceAbi: String?,
-    customUrl: String,
     autoAnalyze: Boolean,
-    onPrepare: (forceRedownload: Boolean) -> Unit,
-    onSaveUrl: (String) -> Unit,
+    onPrepare: () -> Unit,
     onToggleAutoAnalyze: () -> Unit,
     onSkillChange: (Int) -> Unit,
     onDepthChange: (Int) -> Unit,
     onMoveTimeChange: (Long?) -> Unit,
     onAnalyzeMove: () -> Unit
 ) {
-    var urlDraft by remember(customUrl) { mutableStateOf(customUrl) }
     val statusText = when (state) {
-        StockfishState.Idle -> "Not downloaded yet (${deviceAbi ?: "unsupported ABI"})"
-        StockfishState.Checking -> "Checking local storage…"
-        is StockfishState.Downloading -> {
-            val pct = state.progress?.let { " ${(it * 100).roundToInt()}%" }.orEmpty()
-            "${state.label}$pct"
-        }
+        StockfishState.Idle -> "Bundled engine (${deviceAbi ?: "unsupported ABI"})"
+        StockfishState.Checking -> "Checking bundled binary…"
         is StockfishState.Verifying -> state.label
         is StockfishState.Ready -> "Ready (${state.assets.abi}, ${state.assets.sizeBytes / 1024} KB)"
         is StockfishState.Analyzing -> "Analyzing… depth ${state.depth}"
@@ -605,46 +588,13 @@ private fun StockfishEngineSection(
         modifier = Modifier.testTag("stockfish_status_text")
     )
 
-    if (state is StockfishState.Downloading) {
-        Spacer(modifier = Modifier.height(6.dp))
-        val p = state.progress
-        if (p != null) {
-            LinearProgressIndicator(
-                progress = { p },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("stockfish_download_progress")
-            )
-        } else {
-            LinearProgressIndicator(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("stockfish_download_progress")
-            )
-        }
-    }
-
     Spacer(modifier = Modifier.height(8.dp))
-    OutlinedTextField(
-        value = urlDraft,
-        onValueChange = { urlDraft = it },
-        label = { Text("Binary URL (${deviceAbi ?: "ABI"})") },
-        placeholder = { Text("https://.../stockfish.tar.gz") },
-        singleLine = true,
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("stockfish_url_input")
-    )
-    Spacer(modifier = Modifier.height(6.dp))
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         OutlinedButton(
-            onClick = {
-                onSaveUrl(urlDraft)
-                onPrepare(false)
-            },
+            onClick = onPrepare,
             modifier = Modifier
                 .weight(1f)
                 .testTag("stockfish_prepare_button")
@@ -653,7 +603,7 @@ private fun StockfishEngineSection(
                 text = when (state) {
                     is StockfishState.Ready, is StockfishState.Analyzing -> "Verify Ready"
                     is StockfishState.Error -> "Retry"
-                    else -> "Prepare Engine"
+                    else -> "Start Engine"
                 },
                 maxLines = 1
             )

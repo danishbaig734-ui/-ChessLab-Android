@@ -156,14 +156,15 @@ class ProcessBuilderEngineLauncher : EngineProcessLauncher {
     override fun launch(executablePath: String, workingDir: File): EngineProcessHandle {
         val file = File(executablePath)
         if (!file.exists() || !file.isFile) {
-            throw StockfishException(StockfishError.InvalidState("Engine binary missing at $executablePath"))
+            throw StockfishException(StockfishError.BinaryNotBundled("Stockfish binary not bundled"))
         }
 
-        // Guarantee executable permissions (chmod 755) before launching subprocess.
-        runCatching { Os.chmod(file.absolutePath, MODE_0755) }
-        runCatching {
-            file.setReadable(true, false)
-            file.setExecutable(true, false)
+        if (!file.canExecute()) {
+            runCatching { Os.chmod(file.absolutePath, MODE_0755) }
+            runCatching {
+                file.setReadable(true, false)
+                file.setExecutable(true, false)
+            }
         }
 
         val process = try {
@@ -179,8 +180,7 @@ class ProcessBuilderEngineLauncher : EngineProcessLauncher {
             ) {
                 throw StockfishException(
                     StockfishError.ExecutionBlocked(
-                        "Android blocked running Stockfish from app data storage (noexec / W^X policy on Android 10+). " +
-                            "For Play-compliant execution, bundle the binary in jniLibs/<abi>/libstockfish.so.",
+                        "Android blocked running Stockfish from ${file.parentFile?.absolutePath ?: "nativeLibraryDir"} ($msg).",
                         ex
                     )
                 )

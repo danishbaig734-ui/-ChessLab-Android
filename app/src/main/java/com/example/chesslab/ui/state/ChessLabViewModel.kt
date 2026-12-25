@@ -81,15 +81,13 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
     internal fun attachStockfishManager(manager: StockfishEngineManager) {
         stockfishManager = manager
         val deviceAbi = manager.storageManager.resolveDeviceAbi()
-        val initialUrl = deviceAbi?.let { manager.storageManager.getCustomBinaryUrl(it) }.orEmpty()
         _uiState.update {
             it.copy(
                 stockfishDeviceAbi = deviceAbi,
-                stockfishCustomUrl = initialUrl,
                 stockfishConfig = manager.engineConfig
             )
         }
-        // Local-only startup check: finds existing engine on disk with zero network traffic.
+        // Local-only startup check: resolves bundled libstockfish.so from nativeLibraryDir.
         manager.checkLocalAvailability()
         stockfishStateJob?.cancel()
         stockfishStateJob = viewModelScope.launch {
@@ -840,7 +838,6 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                 stockfishState = it.stockfishState,
                 stockfishConfig = it.stockfishConfig,
                 stockfishDeviceAbi = it.stockfishDeviceAbi,
-                stockfishCustomUrl = it.stockfishCustomUrl,
                 stockfishAutoAnalyze = it.stockfishAutoAnalyze
             )
         }
@@ -917,27 +914,18 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
 
     // --- Stockfish engine controls ---
 
-    fun ensureEngineReady(forceRedownload: Boolean = false) {
+    fun ensureEngineReady() {
         viewModelScope.launch {
-            val result = stockfishManager.ensureReady(forceRedownload = forceRedownload)
+            val result = stockfishManager.ensureReady()
             result.fold(
                 onSuccess = { assets ->
                     showMessage("Stockfish ready (${assets.abi})")
                 },
                 onFailure = { ex ->
-                    showMessage(ex.message ?: "Could not prepare Stockfish engine.")
+                    showMessage(ex.message ?: "Stockfish binary not bundled")
                 }
             )
         }
-    }
-
-    fun updateStockfishCustomUrl(url: String) {
-        val abi = _uiState.value.stockfishDeviceAbi ?: stockfishManager.storageManager.resolveDeviceAbi()
-        val trimmed = url.trim()
-        if (abi != null) {
-            stockfishManager.storageManager.saveCustomBinaryUrl(abi, trimmed)
-        }
-        _uiState.update { it.copy(stockfishCustomUrl = trimmed) }
     }
 
     fun toggleStockfishAutoAnalyze() {

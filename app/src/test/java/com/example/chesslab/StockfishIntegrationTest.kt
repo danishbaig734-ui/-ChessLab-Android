@@ -14,7 +14,6 @@ import com.example.chesslab.chess.analysis.MoveClassification
 import com.example.chesslab.chess.analysis.MoveClassifier
 import com.example.chesslab.chess.analysis.stockfish.EngineProcessHandle
 import com.example.chesslab.chess.analysis.stockfish.EngineProcessLauncher
-import com.example.chesslab.chess.analysis.stockfish.StockfishDownloadConfig
 import com.example.chesslab.chess.analysis.stockfish.StockfishEngineConfig
 import com.example.chesslab.chess.analysis.stockfish.StockfishEngineManager
 import com.example.chesslab.chess.analysis.stockfish.StockfishError
@@ -34,30 +33,20 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
-import okhttp3.Interceptor
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Protocol
-import okhttp3.Response
-import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import java.io.ByteArrayOutputStream
 import java.io.File
-import java.net.SocketTimeoutException
-import java.security.MessageDigest
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.zip.GZIPOutputStream
 
 private class RecordingSoundController : ChessSoundController {
     val played = mutableListOf<SoundEvent>()
@@ -142,47 +131,6 @@ class StockfishIntegrationTest {
         return data
     }
 
-    private fun sha256Hex(bytes: ByteArray): String =
-        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
-
-    private fun buildTarGz(entryName: String, content: ByteArray): ByteArray {
-        val baos = ByteArrayOutputStream()
-        GZIPOutputStream(baos).use { gz ->
-            val header = ByteArray(512)
-            val nameBytes = entryName.toByteArray(Charsets.UTF_8)
-            System.arraycopy(nameBytes, 0, header, 0, nameBytes.size)
-            val sizeOctal = "%011o".format(content.size).toByteArray(Charsets.US_ASCII)
-            System.arraycopy(sizeOctal, 0, header, 124, sizeOctal.size)
-            header[156] = '0'.code.toByte()
-            // checksum field filled with spaces first
-            for (i in 148 until 156) header[i] = ' '.code.toByte()
-            val sum = header.sumOf { it.toInt() and 0xFF }
-            val chk = "%06o\u0000 ".format(sum).toByteArray(Charsets.US_ASCII)
-            System.arraycopy(chk, 0, header, 148, chk.size)
-
-            gz.write(header)
-            gz.write(content)
-            val pad = (512 - (content.size % 512)) % 512
-            if (pad > 0) gz.write(ByteArray(pad))
-            gz.write(ByteArray(1024)) // end-of-archive blocks
-        }
-        return baos.toByteArray()
-    }
-
-    private fun mockHttpClient(handler: (okhttp3.Request) -> Response): OkHttpClient =
-        OkHttpClient.Builder()
-            .addInterceptor(Interceptor { chain -> handler(chain.request()) })
-            .build()
-
-    private fun bytesResponse(request: okhttp3.Request, bytes: ByteArray, code: Int = 200): Response =
-        Response.Builder()
-            .request(request)
-            .protocol(Protocol.HTTP_1_1)
-            .code(code)
-            .message(if (code == 200) "OK" else "ERR")
-            .body(bytes.toResponseBody("application/octet-stream".toMediaType()))
-            .build()
-
     @Test
     fun classificationAssets_all15DrawablesAndBrilliantSoundExist() {
         val context = ApplicationProvider.getApplicationContext<Context>()
@@ -192,189 +140,54 @@ class StockfishIntegrationTest {
             assertNotNull("Missing drawable for $c", drawable)
             assertTrue("Expected VectorDrawable for $c", drawable is VectorDrawable)
         }
-        assertEquals(R.raw.brilliant, ChessSoundPlayer.RAW_RESOURCE_MAP[SoundEvent.BRILLIANT])
-        context.resources.openRawResource(R.raw.brilliant).use {
-            assertTrue("brilliant.mp3 must be non-empty", it.readBytes().isNotEmpty())
+        val brilliantResId = ChessSoundPlayer.RAW_RESOURCE_MAP[SoundEvent.BRILLIANT]
+        assertEquals(R.raw.move_check, brilliantResId)
+        context.resources.openRawResource(brilliantResId!!).use {
+            assertTrue("brilliant fallback sound must be non-empty", it.readBytes().isNotEmpty())
         }
     }
 
     @Test
-    fun storageManager_downloadsOnceAtomicallyAndSkipsOnRestart() = runBlocking {
+    fun storageManager_resolvesBundledNativeLibraryAndErrorsWhenMissing() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Application>()
-        val elf = fakeElfBytes()
-        val requestCount = AtomicInteger(0)
-        val prefs = context.getSharedPreferences("sf_test_once_${System.nanoTime()}", Context.MODE_PRIVATE)
-        val config = StockfishDownloadConfig(
-            binaryUrlsByAbi = mapOf("arm64-v8a" to "https://example.com/stockfish-arm64"),
-            sha256ByAbi = mapOf("arm64-v8a" to sha256Hex(elf)),
-            minBinaryBytes = 64L * 1024L
-        )
-        val client = mockHttpClient { req ->
-            requestCount.incrementAndGet()
-            bytesResponse(req, elf)
-        }
 
-        val manager1 = StockfishStorageManager(
+        // 1) Missing libstockfish.so -> returns BinaryNotBundled("Stockfish binary not bundled")
+        val missingDir = File(tempDir, "missing_lib").apply { mkdirs() }
+        val missingMgr = StockfishStorageManager(
             context = context,
-            initialConfig = config,
-            baseDirProvider = { tempDir },
-            prefs = prefs,
-            httpClientFactory = { client },
-            supportedAbisProvider = { listOf("arm64-v8a") },
-            isNetworkAvailableProvider = { true },
-            freeSpaceBytesProvider = { 500L * 1024L * 1024L }
+            nativeLibDirProvider = { missingDir.absolutePath },
+            supportedAbisProvider = { listOf("arm64-v8a") }
         )
+        assertNull(missingMgr.findInstalledAssets())
+        val missingResult = missingMgr.ensureEngineReady()
+        assertTrue(missingResult.isFailure)
+        val missingErr = (missingResult.exceptionOrNull() as StockfishException).error
+        assertTrue(missingErr is StockfishError.BinaryNotBundled)
+        assertEquals("Stockfish binary not bundled", missingErr.message)
 
-        val first = manager1.ensureEngineReady().getOrThrow()
-        assertEquals(1, requestCount.get())
-        assertEquals("arm64-v8a", first.abi)
-        assertTrue(File(first.enginePath).exists())
-        assertFalse("Temp file must not remain after atomic rename", File(tempDir, "stockfish_engine.tmp").exists())
-
-        // Repeat call on same instance skips download.
-        manager1.ensureEngineReady().getOrThrow()
-        assertEquals(1, requestCount.get())
-
-        // New manager instance simulating process death/restart finds persisted engine and skips download.
-        val manager2 = StockfishStorageManager(
+        // 2) Invalid/empty libstockfish.so -> rejected
+        val invalidDir = File(tempDir, "invalid_lib").apply { mkdirs() }
+        File(invalidDir, "libstockfish.so").writeBytes(byteArrayOf(0x00, 0x01, 0x02))
+        val invalidMgr = StockfishStorageManager(
             context = context,
-            initialConfig = config,
-            baseDirProvider = { tempDir },
-            prefs = prefs,
-            httpClientFactory = { client },
-            supportedAbisProvider = { listOf("arm64-v8a") },
-            isNetworkAvailableProvider = { false }, // even offline!
-            freeSpaceBytesProvider = { 500L * 1024L * 1024L }
+            nativeLibDirProvider = { invalidDir.absolutePath },
+            supportedAbisProvider = { listOf("arm64-v8a") }
         )
-        val reused = manager2.ensureEngineReady().getOrThrow()
-        assertEquals(first.enginePath, reused.enginePath)
-        assertEquals(1, requestCount.get())
+        assertNull(invalidMgr.findInstalledAssets())
+        assertTrue((invalidMgr.ensureEngineReady().exceptionOrNull() as StockfishException).error is StockfishError.BinaryNotBundled)
 
-        // If the persisted file is deleted, falls back cleanly to download.
-        File(first.enginePath).delete()
-        val offlineFallback = manager2.ensureEngineReady()
-        assertTrue(offlineFallback.isFailure)
-        assertTrue((offlineFallback.exceptionOrNull() as StockfishException).error is StockfishError.NoNetwork)
-    }
-
-    @Test
-    fun storageManager_handlesCorruptRetryHttpTimeoutDiskFullAndUnsupportedAbi() = runBlocking {
-        val context = ApplicationProvider.getApplicationContext<Application>()
-        val validElf = fakeElfBytes()
-        val basePrefsName = "sf_err_${System.nanoTime()}"
-
-        // 1) Corrupt first attempt -> deletes temp and retries -> succeeds on 2nd attempt
-        val corruptCounter = AtomicInteger(0)
-        val retryMgr = StockfishStorageManager(
+        // 3) Valid ELF binary in nativeLibraryDir -> ready without network or filesDir copy
+        val validDir = File(tempDir, "valid_lib").apply { mkdirs() }
+        val expectedFile = File(validDir, "libstockfish.so").apply { writeBytes(fakeElfBytes()) }
+        val validMgr = StockfishStorageManager(
             context = context,
-            initialConfig = StockfishDownloadConfig(
-                binaryUrlsByAbi = mapOf("arm64-v8a" to "https://example.com/sf"),
-                maxRetries = 1
-            ),
-            baseDirProvider = { File(tempDir, "retry").apply { mkdirs() } },
-            prefs = context.getSharedPreferences("${basePrefsName}_1", Context.MODE_PRIVATE),
-            httpClientFactory = {
-                mockHttpClient { req ->
-                    val n = corruptCounter.incrementAndGet()
-                    bytesResponse(req, if (n == 1) ByteArray(70 * 1024) { 0x00 } else validElf)
-                }
-            },
-            supportedAbisProvider = { listOf("arm64-v8a") },
-            isNetworkAvailableProvider = { true },
-            freeSpaceBytesProvider = { 200L * 1024L * 1024L }
+            nativeLibDirProvider = { validDir.absolutePath },
+            supportedAbisProvider = { listOf("arm64-v8a") }
         )
-        assertTrue(retryMgr.ensureEngineReady().isSuccess)
-        assertEquals(2, corruptCounter.get())
-
-        // 2) HTTP 404 error
-        val httpMgr = StockfishStorageManager(
-            context = context,
-            initialConfig = StockfishDownloadConfig(
-                binaryUrlsByAbi = mapOf("arm64-v8a" to "https://example.com/missing"),
-                maxRetries = 0
-            ),
-            baseDirProvider = { File(tempDir, "http").apply { mkdirs() } },
-            prefs = context.getSharedPreferences("${basePrefsName}_2", Context.MODE_PRIVATE),
-            httpClientFactory = { mockHttpClient { req -> bytesResponse(req, ByteArray(0), code = 404) } },
-            supportedAbisProvider = { listOf("arm64-v8a") },
-            isNetworkAvailableProvider = { true },
-            freeSpaceBytesProvider = { 200L * 1024L * 1024L }
-        )
-        val httpErr = (httpMgr.ensureEngineReady().exceptionOrNull() as StockfishException).error
-        assertTrue(httpErr is StockfishError.HttpError && httpErr.code == 404)
-
-        // 3) Timeout
-        val timeoutMgr = StockfishStorageManager(
-            context = context,
-            initialConfig = StockfishDownloadConfig(
-                binaryUrlsByAbi = mapOf("arm64-v8a" to "https://example.com/slow"),
-                maxRetries = 0
-            ),
-            baseDirProvider = { File(tempDir, "timeout").apply { mkdirs() } },
-            prefs = context.getSharedPreferences("${basePrefsName}_3", Context.MODE_PRIVATE),
-            httpClientFactory = { mockHttpClient { throw SocketTimeoutException("timed out") } },
-            supportedAbisProvider = { listOf("arm64-v8a") },
-            isNetworkAvailableProvider = { true },
-            freeSpaceBytesProvider = { 200L * 1024L * 1024L }
-        )
-        assertTrue((timeoutMgr.ensureEngineReady().exceptionOrNull() as StockfishException).error is StockfishError.Timeout)
-
-        // 4) Disk full
-        val diskMgr = StockfishStorageManager(
-            context = context,
-            initialConfig = StockfishDownloadConfig(
-                binaryUrlsByAbi = mapOf("arm64-v8a" to "https://example.com/sf"),
-                requiredFreeMarginBytes = 32L * 1024L * 1024L
-            ),
-            baseDirProvider = { File(tempDir, "disk").apply { mkdirs() } },
-            prefs = context.getSharedPreferences("${basePrefsName}_4", Context.MODE_PRIVATE),
-            httpClientFactory = { mockHttpClient { error("Should not hit network") } },
-            supportedAbisProvider = { listOf("arm64-v8a") },
-            isNetworkAvailableProvider = { true },
-            freeSpaceBytesProvider = { 1024L }
-        )
-        assertTrue((diskMgr.ensureEngineReady().exceptionOrNull() as StockfishException).error is StockfishError.DiskFull)
-
-        // 5) Unsupported ABI
-        val abiMgr = StockfishStorageManager(
-            context = context,
-            initialConfig = StockfishDownloadConfig(
-                binaryUrlsByAbi = mapOf("arm64-v8a" to "https://example.com/sf")
-            ),
-            baseDirProvider = { File(tempDir, "abi").apply { mkdirs() } },
-            prefs = context.getSharedPreferences("${basePrefsName}_5", Context.MODE_PRIVATE),
-            httpClientFactory = { mockHttpClient { error("Should not hit network") } },
-            supportedAbisProvider = { listOf("mips64") },
-            isNetworkAvailableProvider = { true },
-            freeSpaceBytesProvider = { 200L * 1024L * 1024L }
-        )
-        assertTrue((abiMgr.ensureEngineReady().exceptionOrNull() as StockfishException).error is StockfishError.UnsupportedAbi)
-
-        // 6) Tar.gz archive extraction + path-traversal rejection
-        val tarDir = File(tempDir, "tar").apply { mkdirs() }
-        val goodArchive = buildTarGz("stockfish/stockfish-android-arm64", validElf)
-        val tarMgr = StockfishStorageManager(
-            context = context,
-            initialConfig = StockfishDownloadConfig(
-                binaryUrlsByAbi = mapOf("arm64-v8a" to "https://example.com/stockfish.tar.gz")
-            ),
-            baseDirProvider = { tarDir },
-            prefs = context.getSharedPreferences("${basePrefsName}_6", Context.MODE_PRIVATE),
-            httpClientFactory = { mockHttpClient { req -> bytesResponse(req, goodArchive) } },
-            supportedAbisProvider = { listOf("arm64-v8a") },
-            isNetworkAvailableProvider = { true },
-            freeSpaceBytesProvider = { 200L * 1024L * 1024L }
-        )
-        val extracted = tarMgr.ensureEngineReady().getOrThrow()
-        assertTrue(File(extracted.enginePath).exists())
-
-        val badArchiveFile = File(tarDir, "evil.tar.gz").apply {
-            writeBytes(buildTarGz("../escape/stockfish", validElf))
-        }
-        val badResult = runCatching {
-            tarMgr.extractArchiveSafely(badArchiveFile, tarDir, File(tarDir, "nnue"))
-        }
-        assertTrue("Path traversal archive must be rejected", badResult.isFailure)
+        val assets = validMgr.ensureEngineReady().getOrThrow()
+        assertEquals(expectedFile.absolutePath, assets.enginePath)
+        assertEquals("arm64-v8a", assets.abi)
+        assertTrue(validMgr.state.value is StockfishState.Ready)
     }
 
     @Test
@@ -394,7 +207,7 @@ class StockfishIntegrationTest {
         val engine = StockfishUciEngine(EngineProcessLauncher { _, _ -> fakeProc })
         val cfg = StockfishEngineConfig(skillLevel = 12, depth = 10, moveTimeMs = 500L, multiPv = 2)
 
-        assertTrue(engine.start("/fake/stockfish", config = cfg).isSuccess)
+        assertTrue(engine.start("/fake/libstockfish.so", config = cfg).isSuccess)
         assertTrue(engine.isRunning)
         assertTrue(fakeProc.receivedCommands.contains("setoption name Skill Level value 12"))
         assertTrue(fakeProc.receivedCommands.contains("setoption name MultiPV value 2"))
@@ -457,55 +270,50 @@ class StockfishIntegrationTest {
             )
         )
 
-        // End-to-end ViewModel check with fake Stockfish engine evaluating a sacrifice as best -> triggers BRILLIANT MP3!
+        // End-to-end ViewModel check resolving libstockfish.so from nativeLibraryDir -> triggers BRILLIANT MP3!
         val app = ApplicationProvider.getApplicationContext<Application>()
         val elf = fakeElfBytes()
-        val dir = File(tempDir, "vm_sf").apply { mkdirs() }
-        val engineFile = File(dir, "stockfish_engine").apply { writeBytes(elf) }
-        val prefs = app.getSharedPreferences("sf_vm_${System.nanoTime()}", Context.MODE_PRIVATE)
-        prefs.edit()
-            .putString("engine_path", engineFile.absolutePath)
-            .putString("engine_abi", "arm64-v8a")
-            .apply()
-
-        var callIdx = 0
-        val fakeLauncher = EngineProcessLauncher { _, _ ->
-            FakeEngineProcess { cmd ->
-                when {
-                    cmd == "uci" -> listOf("uciok")
-                    cmd == "isready" -> listOf("readyok")
-                    cmd.startsWith("go ") -> {
-                        callIdx++
-                        if (callIdx == 1) {
-                            // Before sacrifice: White's best move is Qxe5 (leaving White +400)
-                            listOf(
-                                "info depth 12 multipv 1 score cp 400 nodes 1000 pv d1e5",
-                                "bestmove d1e5"
-                            )
-                        } else {
-                            // After sacrifice (Black to move): -410 cp for Black -> +410 cp for White
-                            listOf(
-                                "info depth 12 multipv 1 score cp -410 nodes 1000 pv d7e5",
-                                "bestmove d7e5"
-                            )
-                        }
-                    }
-                    else -> emptyList()
-                }
-            }
-        }
+        val nativeLibDir = File(tempDir, "native_lib").apply { mkdirs() }
+        File(nativeLibDir, "libstockfish.so").writeBytes(elf)
 
         val audio = RecordingSoundController()
         val storage = StockfishStorageManager(
             context = app,
-            baseDirProvider = { dir },
-            prefs = prefs,
+            nativeLibDirProvider = { nativeLibDir.absolutePath },
             supportedAbisProvider = { listOf("arm64-v8a") },
             ioDispatcher = testDispatcher
         )
+
+        var evalCall = 0
         val manager = StockfishEngineManager(
             storageManager = storage,
-            uciEngine = StockfishUciEngine(fakeLauncher, ioDispatcher = testDispatcher)
+            uciEngine = StockfishUciEngine(
+                launcher = EngineProcessLauncher { execPath, _ ->
+                    assertTrue("Must launch bundled libstockfish.so", execPath.endsWith("libstockfish.so"))
+                    FakeEngineProcess { cmd ->
+                        when {
+                            cmd == "uci" -> listOf("uciok")
+                            cmd == "isready" -> listOf("readyok")
+                            cmd.startsWith("go ") -> {
+                                evalCall++
+                                if (evalCall == 1) {
+                                    listOf(
+                                        "info depth 14 multipv 1 score cp 420 nodes 2000 pv h1h7",
+                                        "bestmove h1h7"
+                                    )
+                                } else {
+                                    listOf(
+                                        "info depth 14 multipv 1 score cp -430 nodes 2000 pv g8h7",
+                                        "bestmove g8h7"
+                                    )
+                                }
+                            }
+                            else -> emptyList()
+                        }
+                    }
+                },
+                ioDispatcher = testDispatcher
+            )
         )
 
         val vm = ChessLabViewModel(app).apply {
@@ -514,8 +322,6 @@ class StockfishIntegrationTest {
             attachStockfishManager(manager)
         }
 
-        // Load a legal queen-sacrifice position where White plays Qxh7+ (queen on h7 capturable by Kxh7,
-        // and Stockfish ranks it as best with +400 maintained -> BRILLIANT + brilliant.mp3!)
         val pgn = """
             [FEN "6k1/7p/8/8/8/8/8/4K2Q w - - 0 1"]
             [Result "*"]
@@ -531,39 +337,6 @@ class StockfishIntegrationTest {
         advanceUntilIdle()
         assertTrue(vm.uiState.value.stockfishState is StockfishState.Ready)
 
-        // Update mock best move to h1h7 for this position and trigger analysis
-        var evalCall = 0
-        val sacrificeManager = StockfishEngineManager(
-            storageManager = storage,
-            uciEngine = StockfishUciEngine(
-                launcher = EngineProcessLauncher { _, _ ->
-                    FakeEngineProcess { cmd ->
-                        when {
-                            cmd == "uci" -> listOf("uciok")
-                            cmd == "isready" -> listOf("readyok")
-                            cmd.startsWith("go ") -> {
-                                evalCall++
-                                if (evalCall == 1) {
-                                    listOf(
-                                        "info depth 14 multipv 1 score cp 420 nodes 2000 pv h1h7",
-                                        "bestmove h1h7"
-                                    )
-                                } else {
-                                    // Black to move: -430 cp for Black -> +430 cp for White
-                                    listOf(
-                                        "info depth 14 multipv 1 score cp -430 nodes 2000 pv g8h7",
-                                        "bestmove g8h7"
-                                    )
-                                }
-                            }
-                            else -> emptyList()
-                        }
-                    }
-                },
-                ioDispatcher = testDispatcher
-            )
-        )
-        vm.attachStockfishManager(sacrificeManager)
         vm.analyzeLastMove()
         advanceUntilIdle()
 

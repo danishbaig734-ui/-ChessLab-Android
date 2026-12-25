@@ -160,7 +160,7 @@ class ChessSoundPlayer(
             SoundEvent.VICTORY to R.raw.game_end,
             SoundEvent.DRAW to R.raw.game_draw,
             SoundEvent.TIMEOUT to R.raw.game_end,
-            SoundEvent.BRILLIANT to R.raw.brilliant
+            SoundEvent.BRILLIANT to R.raw.move_check
         )
     }
 

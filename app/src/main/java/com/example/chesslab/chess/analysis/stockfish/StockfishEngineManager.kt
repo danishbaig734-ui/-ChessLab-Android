@@ -57,18 +57,17 @@ class StockfishEngineManager(
 
     /**
      * Safe, idempotent "ensure engine is ready" entrypoint:
-     * 1. Checks persistent app-private storage (skips download if already valid).
-     * 2. Downloads once if missing/corrupt.
-     * 3. Starts (or restarts after process death) the Stockfish UCI subprocess.
+     * 1. Verifies `libstockfish.so` exists inside `applicationInfo.nativeLibraryDir`.
+     * 2. Starts (or restarts after process death) the Stockfish UCI subprocess.
      */
-    suspend fun ensureReady(forceRedownload: Boolean = false): Result<StockfishAssets> {
-        val assetsResult = storageManager.ensureEngineReady(forceRedownload = forceRedownload)
+    suspend fun ensureReady(): Result<StockfishAssets> {
+        val assetsResult = storageManager.ensureEngineReady()
         val assets = assetsResult.getOrElse { ex ->
             val err = (ex as? StockfishException)?.error
-                ?: StockfishError.IoFailure(ex.message ?: "Engine setup failed.", ex)
+                ?: StockfishError.BinaryNotBundled()
             _state.value = StockfishState.Error(
                 error = err,
-                retryable = err !is StockfishError.UnsupportedAbi && err !is StockfishError.DiskFull
+                retryable = err !is StockfishError.BinaryNotBundled && err !is StockfishError.UnsupportedAbi
             )
             return Result.failure(StockfishException(err))
         }
@@ -85,7 +84,7 @@ class StockfishEngineManager(
                     ?: StockfishError.ProcessDied(ex.message ?: "Failed to start Stockfish.", ex)
                 _state.value = StockfishState.Error(
                     error = err,
-                    retryable = err !is StockfishError.ExecutionBlocked
+                    retryable = err !is StockfishError.ExecutionBlocked && err !is StockfishError.BinaryNotBundled
                 )
                 return Result.failure(StockfishException(err))
             }
@@ -103,7 +102,7 @@ class StockfishEngineManager(
     }
 
     override suspend fun start() {
-        ensureReady(forceRedownload = false)
+        ensureReady()
     }
 
     override fun analyzePosition(position: Position, options: AnalysisOptions): Flow<PositionAnalysis> = flow {
