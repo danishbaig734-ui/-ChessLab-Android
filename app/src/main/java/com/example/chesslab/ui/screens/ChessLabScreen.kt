@@ -59,6 +59,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -67,6 +68,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.chesslab.ui.components.ChessBoard
 import com.example.chesslab.ui.components.EndGameOverlay
+import com.example.chesslab.ui.components.EvaluationBar
 import com.example.chesslab.ui.components.GameInfoCard
 import com.example.chesslab.ui.components.ImportPgnSheet
 import com.example.chesslab.ui.components.MoveHistoryPanel
@@ -293,6 +295,7 @@ fun ChessLabScreen(
             onToggleCoordinates = viewModel::toggleCoordinates,
             onToggleLegalMoves = viewModel::toggleLegalMoves,
             onToggleGameInfo = viewModel::toggleGameInfo,
+            onToggleEvaluationBar = viewModel::toggleEvaluationBar,
             onToggleReducedMotion = viewModel::toggleReducedMotion,
             onSelectPerspective = viewModel::setUserPerspective,
             onToggleSoundMaster = viewModel::toggleSoundMaster,
@@ -358,6 +361,16 @@ fun ChessLabScreen(
                 viewModel.analyzeLastMove()
                 viewModel.closeSettingsSheet()
             },
+            hasGameMoves = state.game.moves.isNotEmpty(),
+            isAnalyzingGame = state.isAnalyzingGame,
+            analysisProgress = state.analysisProgress,
+            whiteAccuracy = state.whiteAccuracy,
+            blackAccuracy = state.blackAccuracy,
+            onAnalyzeGame = {
+                viewModel.analyzeGame()
+                viewModel.closeSettingsSheet()
+            },
+            onStopGameAnalysis = viewModel::stopGameAnalysis,
             onDismiss = viewModel::closeSettingsSheet
         )
     }
@@ -384,6 +397,9 @@ private fun CompactPhoneLayout(
                 expanded = state.settings.showGameInfo,
                 onToggleExpanded = viewModel::toggleGameInfo,
                 onSwitchGameClick = viewModel::openMultiGameSheet,
+                whiteAccuracy = state.whiteAccuracy,
+                blackAccuracy = state.blackAccuracy,
+                detectedOpening = state.detectedOpening,
                 modifier = Modifier.widthIn(max = 560.dp)
             )
         }
@@ -407,22 +423,14 @@ private fun CompactPhoneLayout(
             modifier = Modifier.widthIn(max = 560.dp)
         )
 
-        ChessBoard(
-            position = state.currentPosition,
-            status = state.currentStatus,
-            lastMove = state.lastMove,
-            moveAnimKey = state.moveAnimKey,
-            selectedSquare = state.selectedSquare,
-            legalTargets = state.legalTargetsForSelected,
-            flipped = state.settings.boardFlipped,
-            showCoordinates = state.settings.showCoordinates,
-            showLegalMoves = state.settings.showLegalMoves,
-            isExploring = state.isExploring,
-            reducedMotion = state.settings.reducedMotion,
-            illegalMoveTick = state.illegalMoveFeedbackTick,
-            onSquareTapped = viewModel::onSquareTapped,
-            onPieceDragged = viewModel::onPieceDragged,
-            modifier = Modifier.widthIn(max = 560.dp)
+        BoardWithEvalBar(
+            state = state,
+            viewModel = viewModel,
+            maxBoardWidth = 560.dp,
+            constrainToHeight = false,
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 560.dp)
         )
 
         NavigationControlsBar(
@@ -449,6 +457,7 @@ private fun CompactPhoneLayout(
             onResetBranch = viewModel::resetExplorationBranch,
             compactHorizontal = true,
             moveClassifications = state.moveClassifications,
+            detectedOpening = state.detectedOpening,
             modifier = Modifier.widthIn(max = 560.dp)
         )
     }
@@ -466,31 +475,16 @@ private fun WideAnalysisLayout(
         horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalAlignment = Alignment.Top
     ) {
-        // Left: Dominant square chessboard
-        Box(
+        // Left: Dominant square chessboard + vertical evaluation bar
+        BoardWithEvalBar(
+            state = state,
+            viewModel = viewModel,
+            maxBoardWidth = 620.dp,
+            constrainToHeight = true,
             modifier = Modifier
                 .weight(1.15f)
-                .fillMaxHeight(),
-            contentAlignment = Alignment.TopCenter
-        ) {
-            ChessBoard(
-                position = state.currentPosition,
-                status = state.currentStatus,
-                lastMove = state.lastMove,
-                moveAnimKey = state.moveAnimKey,
-                selectedSquare = state.selectedSquare,
-                legalTargets = state.legalTargetsForSelected,
-                flipped = state.settings.boardFlipped,
-                showCoordinates = state.settings.showCoordinates,
-                showLegalMoves = state.settings.showLegalMoves,
-                isExploring = state.isExploring,
-                reducedMotion = state.settings.reducedMotion,
-                illegalMoveTick = state.illegalMoveFeedbackTick,
-                onSquareTapped = viewModel::onSquareTapped,
-                onPieceDragged = viewModel::onPieceDragged,
-                modifier = Modifier.widthIn(max = 620.dp)
-            )
-        }
+                .fillMaxHeight()
+        )
 
         // Right: Game info, status, vertical move history, and navigation controls
         Column(
@@ -506,7 +500,10 @@ private fun WideAnalysisLayout(
                     selectedGameIndex = state.selectedGameIndex,
                     expanded = state.settings.showGameInfo,
                     onToggleExpanded = viewModel::toggleGameInfo,
-                    onSwitchGameClick = viewModel::openMultiGameSheet
+                    onSwitchGameClick = viewModel::openMultiGameSheet,
+                    whiteAccuracy = state.whiteAccuracy,
+                    blackAccuracy = state.blackAccuracy,
+                    detectedOpening = state.detectedOpening
                 )
             }
 
@@ -538,6 +535,7 @@ private fun WideAnalysisLayout(
                 onResetBranch = viewModel::resetExplorationBranch,
                 compactHorizontal = false,
                 moveClassifications = state.moveClassifications,
+                detectedOpening = state.detectedOpening,
                 modifier = Modifier.weight(1f)
             )
 
@@ -549,6 +547,83 @@ private fun WideAnalysisLayout(
                 onNext = viewModel::goToNextMove,
                 onLast = viewModel::goToLastMove,
                 onFlip = viewModel::flipBoard
+            )
+        }
+    }
+}
+
+@Composable
+private fun BoardWithEvalBar(
+    state: ChessLabUiState,
+    viewModel: ChessLabViewModel,
+    maxBoardWidth: Dp,
+    constrainToHeight: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val showEvalBar = state.settings.showEvaluationBar
+    val evalState = remember(
+        state.currentStatus,
+        state.isExploring,
+        state.currentPly,
+        state.currentPosition,
+        state.moveEvaluationScores,
+        state.fenEvaluationScores,
+        state.lastEvaluationScore
+    ) {
+        state.evalState
+    }
+    val barBorderColor = LocalChessLabExtras.current.boardColors.borderColor
+
+    BoxWithConstraints(
+        modifier = modifier,
+        contentAlignment = Alignment.TopCenter
+    ) {
+        val barWidth = 30.dp
+        val gap = 8.dp
+        val clampedW = minOf(maxWidth, maxBoardWidth)
+        val availForBoardW = if (showEvalBar) {
+            (clampedW - barWidth - gap).coerceAtLeast(120.dp)
+        } else {
+            clampedW.coerceAtLeast(120.dp)
+        }
+        val boardSizeDp = if (constrainToHeight && maxHeight != Dp.Infinity) {
+            minOf(availForBoardW, maxHeight).coerceAtLeast(120.dp)
+        } else {
+            availForBoardW
+        }
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(gap),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (showEvalBar) {
+                EvaluationBar(
+                    evalState = evalState,
+                    flipped = state.settings.boardFlipped,
+                    reducedMotion = state.settings.reducedMotion,
+                    borderColor = barBorderColor,
+                    modifier = Modifier
+                        .width(barWidth)
+                        .height(boardSizeDp)
+                )
+            }
+
+            ChessBoard(
+                position = state.currentPosition,
+                status = state.currentStatus,
+                lastMove = state.lastMove,
+                moveAnimKey = state.moveAnimKey,
+                selectedSquare = state.selectedSquare,
+                legalTargets = state.legalTargetsForSelected,
+                flipped = state.settings.boardFlipped,
+                showCoordinates = state.settings.showCoordinates,
+                showLegalMoves = state.settings.showLegalMoves,
+                isExploring = state.isExploring,
+                reducedMotion = state.settings.reducedMotion,
+                illegalMoveTick = state.illegalMoveFeedbackTick,
+                onSquareTapped = viewModel::onSquareTapped,
+                onPieceDragged = viewModel::onPieceDragged,
+                modifier = Modifier.size(boardSizeDp)
             )
         }
     }

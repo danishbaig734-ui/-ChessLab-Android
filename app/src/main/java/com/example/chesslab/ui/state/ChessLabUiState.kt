@@ -1,7 +1,11 @@
 package com.example.chesslab.ui.state
 
 import com.example.chesslab.chess.analysis.EngineScore
+import com.example.chesslab.chess.analysis.EvalBarMapper
+import com.example.chesslab.chess.analysis.EvalState
 import com.example.chesslab.chess.analysis.MoveClassification
+import com.example.chesslab.chess.analysis.MoveClassifier
+import com.example.chesslab.chess.analysis.OpeningInfo
 import com.example.chesslab.chess.analysis.stockfish.StockfishEngineConfig
 import com.example.chesslab.chess.analysis.stockfish.StockfishState
 import com.example.chesslab.chess.model.ChessGame
@@ -55,8 +59,14 @@ data class ChessLabUiState(
     val stockfishDeviceAbi: String? = null,
     val stockfishAutoAnalyze: Boolean = false,
     val moveClassifications: Map<Int, MoveClassification> = emptyMap(),
+    val moveEvaluationScores: Map<Int, EngineScore> = emptyMap(),
+    val fenEvaluationScores: Map<String, EngineScore> = emptyMap(),
+    val moveAccuracies: Map<Int, Double> = emptyMap(),
     val lastMoveClassification: MoveClassification? = null,
-    val lastEvaluationScore: EngineScore? = null
+    val lastEvaluationScore: EngineScore? = null,
+    val detectedOpening: OpeningInfo? = null,
+    val isAnalyzingGame: Boolean = false,
+    val analysisProgress: Pair<Int, Int>? = null
 ) {
     val hasImportedGame: Boolean
         get() = game.rawPgn.isNotBlank() || game.moves.isNotEmpty() || game.isCustomStartPosition
@@ -89,5 +99,27 @@ data class ChessLabUiState(
             explorationBranch.moves.getOrNull(branchOffset - 1)
         } else {
             game.moveAtPly(currentPly)
+        }
+
+    val whiteAccuracy: Double?
+        get() = MoveClassifier.averageAccuracy(
+            game.moves.filter { it.side == PieceColor.WHITE }.mapNotNull { moveAccuracies[it.ply] }
+        )
+
+    val blackAccuracy: Double?
+        get() = MoveClassifier.averageAccuracy(
+            game.moves.filter { it.side == PieceColor.BLACK }.mapNotNull { moveAccuracies[it.ply] }
+        )
+
+    val evalState: EvalState
+        get() {
+            val cachedScore = if (isExploring) {
+                fenEvaluationScores[currentPosition.toFen()] ?: lastEvaluationScore
+            } else {
+                moveEvaluationScores[currentPly]
+                    ?: fenEvaluationScores[currentPosition.toFen()]
+                    ?: lastEvaluationScore
+            }
+            return EvalBarMapper.from(currentStatus, cachedScore)
         }
 }

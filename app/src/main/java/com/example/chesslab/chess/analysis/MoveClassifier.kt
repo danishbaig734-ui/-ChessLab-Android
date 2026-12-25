@@ -3,43 +3,121 @@ package com.example.chesslab.chess.analysis
 import com.example.chesslab.chess.model.PieceColor
 import com.example.chesslab.chess.model.PieceType
 import com.example.chesslab.chess.model.Position
+import com.example.chesslab.chess.model.Square
+import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.exp
 
 /**
- * Classifies a chess move from Stockfish evaluations (before and after the move) plus
- * basic tactical/position metadata. Pure and deterministic for unit testing.
+ * Classifies chess moves using a Lichess/Chess.com-style win-probability model and computes
+ * per-move / per-side accuracy percentages. Pure and deterministic for unit testing.
  */
 object MoveClassifier {
 
+    // Win-probability logistic curve constant (standard Lichess centipawn -> win probability scale).
+    const val WIN_PROB_MULTIPLIER = 0.00368208
+
+    // Centipawn and mate score normalization bounds (kept strictly disjoint).
+    const val CP_CLAMP = 50_000
+    const val MATE_BASE_CP = 100_000
+    const val MATE_STEP_CP = 100
+    const val MATE_THRESHOLD_CP = 80_000
+
+    // Brilliant: sound sacrifice with negligible WP loss, playable after, and not already crushing before.
+    const val BRILLIANT_MAX_WP_LOSS = 0.02
+    const val BRILLIANT_MIN_WP_AFTER = 0.45
+    const val BRILLIANT_MAX_WP_BEFORE = 0.90
+
+    // Great: best move with a decisive win-probability gap over MultiPV #2.
+    const val GREAT_MIN_SECOND_GAP_WP = 0.15
+    const val GREAT_MIN_WP_AFTER = 0.45
+    const val GREAT_MAX_SECOND_WP_BEFORE = 0.85
+
+    // Miss: missed forced mate or big winning advantage that dropped to a non-winning/drawish eval.
+    const val MISS_MIN_WP_BEFORE = 0.72
+    const val MISS_MAX_WP_AFTER = 0.65
+    const val MISS_MIN_WP_AFTER = 0.30
+    const val MISS_MIN_WP_LOSS = 0.12
+    const val MISS_MATE_MAX_WP_AFTER = 0.75
+
+    // Win-probability loss thresholds for standard quality tiers.
+    const val BEST_MAX_WP_LOSS = 0.015
+    const val EXCELLENT_MAX_WP_LOSS = 0.03
+    const val GOOD_MAX_WP_LOSS = 0.06
+    const val INACCURACY_MAX_WP_LOSS = 0.12
+    const val MISTAKE_MAX_WP_LOSS = 0.22
+
+    // Guard preventing +15 -> +5 or +10 -> +8 while still clearly winning from being flagged Blunder.
+    const val STILL_WINNING_WP_AFTER = 0.82
+
+    // Lichess accuracy curve constants (winPctDiff is in percentage points 0..100).
+    const val ACCURACY_SCALE = 103.1668
+    const val ACCURACY_DECAY = 0.04354
+    const val ACCURACY_OFFSET = 3.1669
+
     /**
      * Converts a side-to-move [EngineScore] to centipawns from **White's** perspective.
+     *
+     * Mate scores map to `+/-(MATE_BASE_CP - moves * MATE_STEP_CP)` (strictly separated from
+     * centipawn range `[-CP_CLAMP, CP_CLAMP]`), and `MateIn(0)` represents the side to move
+     * already being checkmated (`-MATE_BASE_CP` before perspective flip).
      */
     fun toWhiteCentipawns(score: EngineScore?, sideToMove: PieceColor): Int? {
         if (score == null) return null
         val stmCp = when (score) {
-            is EngineScore.Centipawns -> score.cp.coerceIn(-30_000, 30_000)
-            is EngineScore.MateIn -> {
-                val sign = if (score.moves >= 0) 1 else -1
-                val dist = abs(score.moves).coerceIn(0, 100)
-                sign * (29_000 - dist * 100)
+            is EngineScore.Centipawns -> score.cp.coerceIn(-CP_CLAMP, CP_CLAMP)
+            is EngineScore.MateIn -> when {
+                score.moves > 0 -> MATE_BASE_CP - score.moves.coerceIn(1, 199) * MATE_STEP_CP
+                score.moves < 0 -> -(MATE_BASE_CP - abs(score.moves).coerceIn(1, 199) * MATE_STEP_CP)
+                else -> -MATE_BASE_CP
             }
         }
         return if (sideToMove == PieceColor.WHITE) stmCp else -stmCp
     }
 
     /**
+     * Logistic win probability in `[0.0, 1.0]` from a mover-perspective centipawn score.
+     */
+    fun winProbability(moverCentipawns: Int): Double {
+        val clamped = moverCentipawns.coerceIn(-MATE_BASE_CP, MATE_BASE_CP)
+        return 1.0 / (1.0 + exp(-WIN_PROB_MULTIPLIER * clamped))
+    }
+
+    /**
+     * Per-move accuracy in `[0.0, 100.0]` using percentage-point win-probability loss.
+     */
+    fun moveAccuracy(wpBefore: Double, wpAfter: Double): Double {
+        val winPctDiff = ((wpBefore - wpAfter) * 100.0).coerceAtLeast(0.0)
+        return (ACCURACY_SCALE * exp(-ACCURACY_DECAY * winPctDiff) - ACCURACY_OFFSET).coerceIn(0.0, 100.0)
+    }
+
+    /**
+     * Plain arithmetic average of per-move accuracies for a side, or `null` when empty.
+     */
+    fun averageAccuracy(moveAccuracies: Collection<Double>): Double? {
+        if (moveAccuracies.isEmpty()) return null
+        return moveAccuracies.average().coerceIn(0.0, 100.0)
+    }
+
+    /**
+     * Computes per-move accuracy for [mover] given White-perspective before/after centipawn scores.
+     */
+    fun computeMoveAccuracy(
+        mover: PieceColor,
+        whiteCpBefore: Int?,
+        whiteCpAfter: Int?
+    ): Double? {
+        if (whiteCpBefore == null || whiteCpAfter == null) return null
+        val moverBefore = if (mover == PieceColor.WHITE) whiteCpBefore else -whiteCpBefore
+        val moverAfter = if (mover == PieceColor.WHITE) whiteCpAfter else -whiteCpAfter
+        return moveAccuracy(winProbability(moverBefore), winProbability(moverAfter))
+    }
+
+    /**
      * Classifies [playedMoveUci] using before/after Stockfish scores (from White's perspective).
      *
-     * @param mover side that made the move
-     * @param playedMoveUci UCI coordinate move string (e.g., `e2e4`)
-     * @param bestMoveBeforeUci Stockfish's #1 move before the move was played
-     * @param whiteCpBefore evaluation from White's perspective before the move
-     * @param whiteCpAfter evaluation from White's perspective after the move
-     * @param secondBestWhiteCpBefore optional MultiPV #2 evaluation before the move
-     * @param legalMovesCount number of legal moves before the move was played
-     * @param plyNumber 1-based ply number in the game
-     * @param isBookHeuristic true if within standard opening book depth with negligible loss
-     * @param isMaterialSacrifice true if the move offered material without immediate equal recapture
+     * Precedence (mutually exclusive):
+     * `FORCED -> BOOK -> BRILLIANT -> GREAT -> MISS -> BEST -> EXCELLENT -> GOOD -> INACCURACY -> MISTAKE -> BLUNDER`.
      */
     fun classify(
         mover: PieceColor,
@@ -50,67 +128,85 @@ object MoveClassifier {
         secondBestWhiteCpBefore: Int? = null,
         legalMovesCount: Int = 2,
         plyNumber: Int = 99,
-        isBookHeuristic: Boolean = false,
+        positionBefore: Position? = null,
+        isBookMove: Boolean = positionBefore != null && OpeningBook.isBookMove(positionBefore, playedMoveUci),
         isMaterialSacrifice: Boolean = false
     ): MoveClassification {
         if (legalMovesCount <= 1) return MoveClassification.FORCED
 
+        // 1. Book: fires ONLY when the move is present in the real OpeningBook dataset.
+        if (isBookMove) {
+            return MoveClassification.BOOK
+        }
+
+        val isBestMove = bestMoveBeforeUci != null && bestMoveBeforeUci.equals(playedMoveUci, ignoreCase = true)
         if (whiteCpBefore == null || whiteCpAfter == null) {
-            return if (bestMoveBeforeUci != null && bestMoveBeforeUci.equals(playedMoveUci, ignoreCase = true)) {
-                MoveClassification.BEST
-            } else {
-                MoveClassification.CORRECT
-            }
+            return if (isBestMove) MoveClassification.BEST else MoveClassification.GOOD
         }
 
         val moverBefore = if (mover == PieceColor.WHITE) whiteCpBefore else -whiteCpBefore
         val moverAfter = if (mover == PieceColor.WHITE) whiteCpAfter else -whiteCpAfter
-        val cpLoss = (moverBefore - moverAfter).coerceAtLeast(0)
-        val isBestMove = bestMoveBeforeUci != null && bestMoveBeforeUci.equals(playedMoveUci, ignoreCase = true)
 
-        // Book move heuristic for opening moves with near-zero evaluation loss.
-        if (isBookHeuristic && plyNumber <= 12 && cpLoss <= 25 && abs(moverAfter) <= 150) {
-            return MoveClassification.BOOK
-        }
+        val wpBefore = winProbability(moverBefore)
+        val wpAfter = winProbability(moverAfter)
+        val wpLoss = (wpBefore - wpAfter).coerceAtLeast(0.0)
 
-        // Winning checkmate conversion or decisive forced win.
-        if (moverAfter >= 20_000 && (isBestMove || cpLoss <= 25)) {
-            return MoveClassification.WINNER
-        }
-
-        // Brilliant: sound best/near-best material sacrifice that maintains or improves advantage.
-        if (isMaterialSacrifice && (isBestMove || cpLoss <= 20) && moverAfter >= -50) {
+        // 2. Brilliant: sound sacrifice that preserves/improves a viable position and wasn't already crushing.
+        if (isMaterialSacrifice &&
+            (isBestMove || wpLoss <= BRILLIANT_MAX_WP_LOSS) &&
+            wpAfter >= BRILLIANT_MIN_WP_AFTER &&
+            wpBefore < BRILLIANT_MAX_WP_BEFORE
+        ) {
             return MoveClassification.BRILLIANT
         }
 
-        // Great find: uniquely strong best move far ahead of the runner-up.
+        // 3. Great: best move uniquely stronger than MultiPV #2 when the game was still contested.
         val secondMoverBefore = secondBestWhiteCpBefore?.let {
             if (mover == PieceColor.WHITE) it else -it
         }
-        val gapOverSecond = if (secondMoverBefore != null) moverBefore - secondMoverBefore else 0
-        if (isBestMove && gapOverSecond >= 160 && moverAfter >= -30) {
+        val secondBestWpBefore = secondMoverBefore?.let { winProbability(it) }
+        if (isBestMove &&
+            secondBestWpBefore != null &&
+            (wpBefore - secondBestWpBefore) >= GREAT_MIN_SECOND_GAP_WP &&
+            wpAfter >= GREAT_MIN_WP_AFTER &&
+            secondBestWpBefore < GREAT_MAX_SECOND_WP_BEFORE
+        ) {
             return MoveClassification.GREAT
         }
 
-        // Missed a huge tactical win or mate that was available before the move.
-        if (moverBefore >= 250 && moverAfter <= 70 && cpLoss >= 200) {
+        // 4. Miss: threw away a forced mate or clear winning edge into a drawish/non-winning range
+        //    (without collapsing into a losing position, which stays Blunder).
+        val hadForcedMateBefore = moverBefore >= MATE_THRESHOLD_CP
+        val hasForcedMateAfter = moverAfter >= MATE_THRESHOLD_CP
+        val missedForcedMate = hadForcedMateBefore && !hasForcedMateAfter &&
+            wpAfter in MISS_MIN_WP_AFTER..MISS_MATE_MAX_WP_AFTER
+        val missedBigAdvantage = !hadForcedMateBefore &&
+            wpBefore >= MISS_MIN_WP_BEFORE &&
+            wpAfter in MISS_MIN_WP_AFTER..MISS_MAX_WP_AFTER &&
+            wpLoss >= MISS_MIN_WP_LOSS
+        if (missedForcedMate || missedBigAdvantage) {
             return MoveClassification.MISS
         }
 
-        if (isBestMove || cpLoss <= 15) {
-            return if (abs(moverAfter) <= 20 && plyNumber > 16) {
-                MoveClassification.EQUAL
-            } else {
-                MoveClassification.BEST
-            }
+        // 5. Best / Excellent / Good / Inaccuracy / Mistake / Blunder.
+        if (isBestMove || wpLoss <= BEST_MAX_WP_LOSS) {
+            return MoveClassification.BEST
         }
 
-        return when {
-            cpLoss <= 45 -> MoveClassification.EXCELLENT
-            cpLoss <= 95 -> MoveClassification.GOOD
-            cpLoss <= 185 -> MoveClassification.INACCURACY
-            cpLoss <= 340 -> MoveClassification.MISTAKE
+        val rawTier = when {
+            wpLoss <= EXCELLENT_MAX_WP_LOSS -> MoveClassification.EXCELLENT
+            wpLoss <= GOOD_MAX_WP_LOSS -> MoveClassification.GOOD
+            wpLoss <= INACCURACY_MAX_WP_LOSS -> MoveClassification.INACCURACY
+            wpLoss <= MISTAKE_MAX_WP_LOSS -> MoveClassification.MISTAKE
             else -> MoveClassification.BLUNDER
+        }
+
+        // Never classify a move as BLUNDER if the mover remains overwhelmingly winning after the move
+        // (e.g. +15 -> +5 or +10 -> +8).
+        return if (rawTier == MoveClassification.BLUNDER && wpAfter >= STILL_WINNING_WP_AFTER) {
+            MoveClassification.MISTAKE
+        } else {
+            rawTier
         }
     }
 
@@ -120,7 +216,7 @@ object MoveClassifier {
      */
     fun materialBalanceWhiteCp(position: Position): Int {
         var score = 0
-        for (sq in com.example.chesslab.chess.model.Square.ALL) {
+        for (sq in Square.ALL) {
             val piece = position.pieceAt(sq) ?: continue
             val value = when (piece.type) {
                 PieceType.PAWN -> 100
@@ -143,10 +239,12 @@ object MoveClassifier {
             null -> null
             is EngineScore.Centipawns -> {
                 val pawns = score.cp / 100.0
-                if (pawns > 0.0) String.format("+%.1f", pawns) else String.format("%.1f", pawns)
+                if (pawns > 0.0) String.format(Locale.US, "+%.1f", pawns) else String.format(Locale.US, "%.1f", pawns)
             }
-            is EngineScore.MateIn -> {
-                if (score.moves >= 0) "M${abs(score.moves)}" else "-M${abs(score.moves)}"
+            is EngineScore.MateIn -> when {
+                score.moves == 0 -> "#"
+                score.moves > 0 -> "M${score.moves}"
+                else -> "-M${abs(score.moves)}"
             }
         }
     }

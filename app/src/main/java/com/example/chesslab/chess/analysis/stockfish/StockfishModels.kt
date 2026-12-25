@@ -1,6 +1,7 @@
 package com.example.chesslab.chess.analysis.stockfish
 
 import com.example.chesslab.chess.analysis.EngineScore
+import com.example.chesslab.chess.analysis.MoveClassification
 
 /**
  * Runtime UCI search parameters for Stockfish.
@@ -109,3 +110,14 @@ data class MoveEvaluationSummary(
     val bestMoveUci: String?,
     val centipawnLoss: Int?
 )
+
+/**
+ * Result of classifying a single move from before/after Stockfish evaluations.
+ */
+data class MoveClassificationResult(
+    val classification: MoveClassification,
+    val scoreAfter: EngineScore?,
+    val accuracy: Double?,
+    val scoreBefore: EngineScore? = null
+)
+

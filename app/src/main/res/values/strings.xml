@@ -54,6 +54,7 @@
     <string name="label_show_coordinates">Show coordinates</string>
     <string name="label_show_legal_moves">Show legal moves</string>
     <string name="label_show_game_info">Show game info</string>
+    <string name="label_show_evaluation_bar">Show evaluation bar</string>
     <string name="label_game_actions">Game &amp; Export</string>
     <string name="label_multi_game_title">Select Game</string>
     <string name="label_architecture_note">Version 1 · Offline analysis board</string>

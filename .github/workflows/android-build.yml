@@ -7,6 +7,10 @@ on:
 permissions:
   contents: read
 
+env:
+  STOCKFISH_TAG: sf_19
+  STOCKFISH_CACHE_VERSION: sf_19-v1
+
 jobs:
   build-debug-apk:
     name: Build Debug APK
@@ -40,45 +44,65 @@ jobs:
           fi
           chmod +x ./gradlew
 
+      - name: Cache Stockfish
+        id: cache-stockfish
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/stockfish
+          key: stockfish-${{ runner.os }}-${{ env.STOCKFISH_CACHE_VERSION }}-arm64
+
       - name: Download and bundle Stockfish ARM64 native library
         run: |
           set -euo pipefail
-          mkdir -p app/src/main/jniLibs/arm64-v8a
-          rm -rf /tmp/stockfish /tmp/stockfish.tar.gz
-          curl -L --fail -o /tmp/stockfish.tar.gz \
-            "https://github.com/official-stockfish/Stockfish/releases/latest/download/stockfish-android-arm64-universal.tar.gz"
-          mkdir -p /tmp/stockfish
-          tar -xzf /tmp/stockfish.tar.gz -C /tmp/stockfish
-          find /tmp/stockfish -maxdepth 4 -type f -print
+          CACHE_DIR="$HOME/.cache/stockfish"
+          mkdir -p "$CACHE_DIR"
 
-          CHOSEN_BIN=""
-          EXACT_MATCH="$(find /tmp/stockfish -maxdepth 4 -type f -name 'stockfish-android-arm64' | head -n 1 || true)"
-          if [ -n "$EXACT_MATCH" ]; then
-            CHOSEN_BIN="$EXACT_MATCH"
+          if [ ! -s "$CACHE_DIR/libstockfish.so" ]; then
+            echo "Stockfish cache miss — downloading ${STOCKFISH_TAG}..."
+            if [ ! -s "$CACHE_DIR/stockfish.tar.gz" ]; then
+              curl -L --fail -o "$CACHE_DIR/stockfish.tar.gz" \
+                "https://github.com/official-stockfish/Stockfish/releases/download/${STOCKFISH_TAG}/stockfish-android-arm64-universal.tar.gz"
+            fi
+            rm -rf "$CACHE_DIR/extract"
+            mkdir -p "$CACHE_DIR/extract"
+            tar -xzf "$CACHE_DIR/stockfish.tar.gz" -C "$CACHE_DIR/extract"
+            find "$CACHE_DIR/extract" -maxdepth 4 -type f -print
+
+            CHOSEN_BIN=""
+            EXACT_MATCH="$(find "$CACHE_DIR/extract" -maxdepth 4 -type f -name 'stockfish-android-arm64' | head -n 1 || true)"
+            if [ -n "$EXACT_MATCH" ]; then
+              CHOSEN_BIN="$EXACT_MATCH"
+            else
+              while IFS= read -r candidate; do
+                base_name="$(basename "$candidate")"
+                if echo "$base_name" | grep -qiE 'dotprod|sve2|sve|neon'; then
+                  continue
+                fi
+                if file "$candidate" | grep -qiE 'ELF.*(ARM aarch64|aarch64)'; then
+                  CHOSEN_BIN="$candidate"
+                  break
+                fi
+              done < <(find "$CACHE_DIR/extract" -maxdepth 4 -type f -executable | sort)
+            fi
+
+            if [ -z "$CHOSEN_BIN" ] || [ ! -f "$CHOSEN_BIN" ]; then
+              echo "::error::Failed to locate a generic ARM64 Stockfish ELF binary in archive."
+              exit 1
+            fi
+
+            echo "Selected Stockfish binary: $CHOSEN_BIN"
+            cp "$CHOSEN_BIN" "$CACHE_DIR/libstockfish.so"
+            chmod +x "$CACHE_DIR/libstockfish.so"
+            rm -rf "$CACHE_DIR/extract"
           else
-            while IFS= read -r candidate; do
-              base_name="$(basename "$candidate")"
-              if echo "$base_name" | grep -qiE 'dotprod|sve2|sve|neon'; then
-                continue
-              fi
-              if file "$candidate" | grep -qiE 'ELF.*(ARM aarch64|aarch64)'; then
-                CHOSEN_BIN="$candidate"
-                break
-              fi
-            done < <(find /tmp/stockfish -maxdepth 4 -type f -executable | sort)
+            echo "Stockfish cache hit (${CACHE_DIR}/libstockfish.so) — skipping download."
           fi
 
-          if [ -z "$CHOSEN_BIN" ] || [ ! -f "$CHOSEN_BIN" ]; then
-            echo "::error::Failed to locate a generic ARM64 Stockfish ELF binary in archive."
-            exit 1
-          fi
-
-          echo "Selected Stockfish binary: $CHOSEN_BIN"
-          cp "$CHOSEN_BIN" app/src/main/jniLibs/arm64-v8a/libstockfish.so
+          mkdir -p app/src/main/jniLibs/arm64-v8a
+          cp "$CACHE_DIR/libstockfish.so" app/src/main/jniLibs/arm64-v8a/libstockfish.so
           chmod +x app/src/main/jniLibs/arm64-v8a/libstockfish.so
           file app/src/main/jniLibs/arm64-v8a/libstockfish.so
           ls -lh app/src/main/jniLibs/arm64-v8a/libstockfish.so
-          rm -rf /tmp/stockfish /tmp/stockfish.tar.gz
 
       - name: Build Debug APK
         run: |

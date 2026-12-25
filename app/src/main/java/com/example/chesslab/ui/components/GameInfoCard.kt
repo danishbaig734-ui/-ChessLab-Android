@@ -45,6 +45,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.chesslab.chess.analysis.OpeningInfo
 import com.example.chesslab.chess.model.ChessGame
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.LocalChessLabExtras
@@ -60,6 +61,9 @@ fun GameInfoCard(
     expanded: Boolean,
     onToggleExpanded: () -> Unit,
     onSwitchGameClick: () -> Unit,
+    whiteAccuracy: Double? = null,
+    blackAccuracy: Double? = null,
+    detectedOpening: OpeningInfo? = null,
     modifier: Modifier = Modifier
 ) {
     val extras = LocalChessLabExtras.current
@@ -188,8 +192,21 @@ fun GameInfoCard(
                     if (game.isCustomStartPosition) {
                         MetadataChip(icon = null, text = "Custom FEN")
                     }
-                    h.opening?.let {
+                    val openingText = detectedOpening?.let { "${it.eco} · ${it.name}" } ?: h.opening
+                    openingText?.let {
                         MetadataChip(icon = null, text = it)
+                    }
+                    whiteAccuracy?.let { acc ->
+                        MetadataChip(
+                            icon = null,
+                            text = String.format(Locale.US, "W Acc %.1f%%", acc)
+                        )
+                    }
+                    blackAccuracy?.let { acc ->
+                        MetadataChip(
+                            icon = null,
+                            text = String.format(Locale.US, "B Acc %.1f%%", acc)
+                        )
                     }
                 }
             }

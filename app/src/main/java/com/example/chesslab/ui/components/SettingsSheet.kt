@@ -71,6 +71,7 @@ fun SettingsSheet(
     onToggleCoordinates: () -> Unit,
     onToggleLegalMoves: () -> Unit,
     onToggleGameInfo: () -> Unit,
+    onToggleEvaluationBar: () -> Unit = {},
     onToggleReducedMotion: () -> Unit,
     onSelectPerspective: (UserPerspective) -> Unit,
     onToggleSoundMaster: () -> Unit,
@@ -96,6 +97,13 @@ fun SettingsSheet(
     onStockfishDepthChange: (Int) -> Unit = {},
     onStockfishMoveTimeChange: (Long?) -> Unit = {},
     onAnalyzeCurrentMove: () -> Unit = {},
+    hasGameMoves: Boolean = false,
+    isAnalyzingGame: Boolean = false,
+    analysisProgress: Pair<Int, Int>? = null,
+    whiteAccuracy: Double? = null,
+    blackAccuracy: Double? = null,
+    onAnalyzeGame: () -> Unit = {},
+    onStopGameAnalysis: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -145,7 +153,14 @@ fun SettingsSheet(
                 onSkillChange = onStockfishSkillChange,
                 onDepthChange = onStockfishDepthChange,
                 onMoveTimeChange = onStockfishMoveTimeChange,
-                onAnalyzeMove = onAnalyzeCurrentMove
+                onAnalyzeMove = onAnalyzeCurrentMove,
+                hasGameMoves = hasGameMoves,
+                isAnalyzingGame = isAnalyzingGame,
+                analysisProgress = analysisProgress,
+                whiteAccuracy = whiteAccuracy,
+                blackAccuracy = blackAccuracy,
+                onAnalyzeGame = onAnalyzeGame,
+                onStopGameAnalysis = onStopGameAnalysis
             )
 
             Spacer(modifier = Modifier.height(14.dp))
@@ -422,6 +437,12 @@ fun SettingsSheet(
                 onToggle = onToggleGameInfo,
                 tag = "toggle_game_info"
             )
+            ToggleRow(
+                label = stringResource(R.string.label_show_evaluation_bar),
+                checked = settings.showEvaluationBar,
+                onToggle = onToggleEvaluationBar,
+                tag = "toggle_evaluation_bar"
+            )
 
             Spacer(modifier = Modifier.height(12.dp))
             HorizontalDivider(color = extras.hairlineBorder)
@@ -567,15 +588,25 @@ private fun StockfishEngineSection(
     onSkillChange: (Int) -> Unit,
     onDepthChange: (Int) -> Unit,
     onMoveTimeChange: (Long?) -> Unit,
-    onAnalyzeMove: () -> Unit
+    onAnalyzeMove: () -> Unit,
+    hasGameMoves: Boolean,
+    isAnalyzingGame: Boolean,
+    analysisProgress: Pair<Int, Int>?,
+    whiteAccuracy: Double?,
+    blackAccuracy: Double?,
+    onAnalyzeGame: () -> Unit,
+    onStopGameAnalysis: () -> Unit
 ) {
-    val statusText = when (state) {
-        StockfishState.Idle -> "Bundled engine (${deviceAbi ?: "unsupported ABI"})"
-        StockfishState.Checking -> "Checking bundled binary…"
-        is StockfishState.Verifying -> state.label
-        is StockfishState.Ready -> "Ready (${state.assets.abi}, ${state.assets.sizeBytes / 1024} KB)"
-        is StockfishState.Analyzing -> "Analyzing… depth ${state.depth}"
-        is StockfishState.Error -> state.error.message
+    val statusText = when {
+        isAnalyzingGame && analysisProgress != null ->
+            "Reviewing game… ${analysisProgress.first}/${analysisProgress.second}"
+        state is StockfishState.Idle -> "Bundled engine (${deviceAbi ?: "unsupported ABI"})"
+        state is StockfishState.Checking -> "Checking bundled binary…"
+        state is StockfishState.Verifying -> state.label
+        state is StockfishState.Ready -> "Ready (${state.assets.abi}, ${state.assets.sizeBytes / 1024} KB)"
+        state is StockfishState.Analyzing -> "Analyzing… depth ${state.depth}"
+        state is StockfishState.Error -> state.error.message
+        else -> ""
     }
 
     SectionHeader("Stockfish Engine")
@@ -587,6 +618,19 @@ private fun StockfishEngineSection(
         else MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.testTag("stockfish_status_text")
     )
+
+    if (whiteAccuracy != null || blackAccuracy != null) {
+        Spacer(modifier = Modifier.height(4.dp))
+        val wText = whiteAccuracy?.let { String.format(java.util.Locale.US, "White %.1f%%", it) }
+        val bText = blackAccuracy?.let { String.format(java.util.Locale.US, "Black %.1f%%", it) }
+        Text(
+            text = listOfNotNull(wText, bText).joinToString("  ·  "),
+            fontFamily = JetBrainsMono,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.testTag("stockfish_accuracy_summary")
+        )
+    }
 
     Spacer(modifier = Modifier.height(8.dp))
     Row(
@@ -610,12 +654,28 @@ private fun StockfishEngineSection(
         }
         Button(
             onClick = onAnalyzeMove,
-            enabled = state is StockfishState.Ready,
+            enabled = state is StockfishState.Ready && !isAnalyzingGame,
             modifier = Modifier
                 .weight(1f)
                 .testTag("stockfish_analyze_move_button")
         ) {
             Text("Analyze Move", maxLines = 1)
+        }
+    }
+
+    if (hasGameMoves) {
+        Spacer(modifier = Modifier.height(6.dp))
+        OutlinedButton(
+            onClick = if (isAnalyzingGame) onStopGameAnalysis else onAnalyzeGame,
+            enabled = isAnalyzingGame || state is StockfishState.Ready,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("stockfish_analyze_game_button")
+        ) {
+            Text(
+                text = if (isAnalyzingGame) "Stop Game Review" else "Review Full Game",
+                maxLines = 1
+            )
         }
     }
 

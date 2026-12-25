@@ -3,7 +3,6 @@ package com.example.chesslab.chess.analysis.stockfish
 import com.example.chesslab.chess.analysis.AnalysisOptions
 import com.example.chesslab.chess.analysis.ChessEngineAnalyzer
 import com.example.chesslab.chess.analysis.EngineScore
-import com.example.chesslab.chess.analysis.MoveClassification
 import com.example.chesslab.chess.analysis.MoveClassifier
 import com.example.chesslab.chess.analysis.PositionAnalysis
 import com.example.chesslab.chess.analysis.PrincipalVariation
@@ -17,21 +16,34 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Coordinates [StockfishStorageManager] and [StockfishUciEngine] behind the app's
  * [ChessEngineAnalyzer] contract.
  *
- * - Call [ensureReady] repeatedly from anywhere; it checks persistent storage first and downloads
- *   at most once per install.
- * - Handles Android process death transparently: if the engine subprocess died, the next call
- *   relaunches directly from the persisted file path without touching the network.
+ * - Maintains a single long-lived UCI subprocess across analyses and restarts transparently if killed.
+ * - Caches UCI evaluations by FEN + search parameters so identical/transposed positions and
+ *   consecutive mainline plies are never evaluated twice.
  */
 class StockfishEngineManager(
     val storageManager: StockfishStorageManager,
     val uciEngine: StockfishUciEngine = StockfishUciEngine(),
     initialEngineConfig: StockfishEngineConfig = StockfishEngineConfig()
 ) : ChessEngineAnalyzer {
+
+    private data class PositionCacheKey(
+        val fen: String,
+        val depth: Int,
+        val moveTimeMs: Long?,
+        val multiPv: Int,
+        val skillLevel: Int
+    )
+
+    companion object {
+        private const val MAX_CACHE_ENTRIES = 512
+    }
 
     @Volatile
     var engineConfig: StockfishEngineConfig = initialEngineConfig
@@ -42,6 +54,13 @@ class StockfishEngineManager(
 
     @Volatile
     private var cachedAssets: StockfishAssets? = null
+
+    private val cacheMutex = Mutex()
+    private val positionCache = object : LinkedHashMap<PositionCacheKey, UciResult>(MAX_CACHE_ENTRIES, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<PositionCacheKey, UciResult>?): Boolean {
+            return size > MAX_CACHE_ENTRIES
+        }
+    }
 
     /**
      * Checks local storage immediately (zero network) and reflects existing readiness in [state].
@@ -101,6 +120,12 @@ class StockfishEngineManager(
         }
     }
 
+    suspend fun clearPositionCache() {
+        cacheMutex.withLock {
+            positionCache.clear()
+        }
+    }
+
     override suspend fun start() {
         ensureReady()
     }
@@ -110,22 +135,11 @@ class StockfishEngineManager(
         val runConfig = engineConfig.copy(
             depth = options.depth,
             moveTimeMs = options.moveTimeMs,
-            multiPv = options.multiPv
+            multiPv = options.multiPv.coerceAtLeast(2)
         )
-        _state.value = StockfishState.Analyzing(assets, depth = 0)
-        val result = uciEngine.analyzePosition(
-            fen = position.toFen(),
-            config = runConfig,
-            onInfo = { info ->
-                _state.value = StockfishState.Analyzing(assets, depth = info.depth)
-            }
-        ).getOrElse { ex ->
-            val err = (ex as? StockfishException)?.error ?: StockfishError.ProcessDied(ex.message ?: "Analysis failed", ex)
-            _state.value = StockfishState.Error(err, retryable = true)
-            throw StockfishException(err)
-        }
+        val fen = position.toFen()
+        val result = analyzeFenCached(fen, runConfig, assets).getOrElse { throw it }
 
-        _state.value = StockfishState.Ready(assets)
         val pvs = result.infosByMultiPv.values
             .sortedBy { it.multiPv }
             .mapNotNull { info ->
@@ -139,7 +153,7 @@ class StockfishEngineManager(
 
         emit(
             PositionAnalysis(
-                fen = position.toFen(),
+                fen = fen,
                 depth = result.maxDepth,
                 nodes = result.nodes,
                 bestMoveUci = result.bestMove,
@@ -150,7 +164,10 @@ class StockfishEngineManager(
 
     /**
      * Evaluates a move by comparing Stockfish's evaluation before and after the move, returning
-     * both the [MoveClassification] and normalized White-perspective score.
+     * the [MoveClassificationResult] (classification, White-perspective score, and move accuracy).
+     *
+     * Uses MultiPV >= 2 on both positions so that consecutive mainline plies reuse `positionAfter`
+     * directly from the FEN cache as the next move's `positionBefore`.
      */
     suspend fun evaluateMove(
         positionBefore: Position,
@@ -158,43 +175,42 @@ class StockfishEngineManager(
         playedMoveUci: String,
         mover: PieceColor,
         legalMovesBeforeCount: Int,
-        plyNumber: Int,
-        isBookHeuristic: Boolean
-    ): Result<Pair<MoveClassification, EngineScore?>> {
+        plyNumber: Int
+    ): Result<MoveClassificationResult> {
         val assets = ensureReady().getOrElse { return Result.failure(it) }
-        _state.value = StockfishState.Analyzing(assets, depth = 0)
+        val evalConfig = engineConfig.copy(multiPv = engineConfig.clampedMultiPv.coerceAtLeast(2))
 
-        val beforeRes = uciEngine.analyzePosition(
-            fen = positionBefore.toFen(),
-            config = engineConfig,
-            onInfo = { _state.value = StockfishState.Analyzing(assets, depth = it.depth) }
-        ).getOrElse { ex ->
-            val err = (ex as? StockfishException)?.error ?: StockfishError.ProcessDied(ex.message ?: "Analysis failed", ex)
-            _state.value = StockfishState.Error(err, retryable = true)
-            return Result.failure(StockfishException(err))
+        val beforeRes = analyzeFenCached(positionBefore.toFen(), evalConfig, assets).getOrElse {
+            return Result.failure(it)
         }
-
-        val afterRes = uciEngine.analyzePosition(
-            fen = positionAfter.toFen(),
-            config = engineConfig.copy(multiPv = 1),
-            onInfo = { _state.value = StockfishState.Analyzing(assets, depth = it.depth) }
-        ).getOrElse { ex ->
-            val err = (ex as? StockfishException)?.error ?: StockfishError.ProcessDied(ex.message ?: "Analysis failed", ex)
-            _state.value = StockfishState.Error(err, retryable = true)
-            return Result.failure(StockfishException(err))
-        }
-
-        _state.value = StockfishState.Ready(assets)
 
         val beforePv1 = beforeRes.infosByMultiPv[1]
         val beforePv2 = beforeRes.infosByMultiPv[2]
-        val afterPv1 = afterRes.infosByMultiPv[1]
-
         val whiteCpBefore = MoveClassifier.toWhiteCentipawns(beforePv1?.score, positionBefore.sideToMove)
         val secondWhiteCpBefore = MoveClassifier.toWhiteCentipawns(beforePv2?.score, positionBefore.sideToMove)
-        val whiteCpAfter = MoveClassifier.toWhiteCentipawns(afterPv1?.score, positionAfter.sideToMove)
+        val whiteScoreBefore = normalizeToWhite(beforePv1?.score, positionBefore.sideToMove)
 
-        val whiteScoreAfter = normalizeToWhite(afterPv1?.score, positionAfter.sideToMove)
+        val legalMovesAfter = ChessRules.legalMoves(positionAfter)
+        val whiteCpAfter: Int?
+        val whiteScoreAfter: EngineScore?
+        if (legalMovesAfter.isEmpty()) {
+            // Terminal position (checkmate or stalemate): evaluate directly without querying UCI.
+            val isCheckmate = ChessRules.isInCheck(positionAfter, positionAfter.sideToMove)
+            if (isCheckmate) {
+                whiteCpAfter = if (mover == PieceColor.WHITE) MoveClassifier.MATE_BASE_CP else -MoveClassifier.MATE_BASE_CP
+                whiteScoreAfter = EngineScore.MateIn(0)
+            } else {
+                whiteCpAfter = 0
+                whiteScoreAfter = EngineScore.Centipawns(0)
+            }
+        } else {
+            val afterRes = analyzeFenCached(positionAfter.toFen(), evalConfig, assets).getOrElse {
+                return Result.failure(it)
+            }
+            val afterPv1 = afterRes.infosByMultiPv[1]
+            whiteCpAfter = MoveClassifier.toWhiteCentipawns(afterPv1?.score, positionAfter.sideToMove)
+            whiteScoreAfter = normalizeToWhite(afterPv1?.score, positionAfter.sideToMove)
+        }
 
         val matBefore = MoveClassifier.materialBalanceWhiteCp(positionBefore)
         val matAfter = MoveClassifier.materialBalanceWhiteCp(positionAfter)
@@ -210,10 +226,53 @@ class StockfishEngineManager(
             secondBestWhiteCpBefore = secondWhiteCpBefore,
             legalMovesCount = legalMovesBeforeCount,
             plyNumber = plyNumber,
-            isBookHeuristic = isBookHeuristic,
+            positionBefore = positionBefore,
             isMaterialSacrifice = isSacrifice
         )
-        return Result.success(classification to whiteScoreAfter)
+        val moveAccuracy = MoveClassifier.computeMoveAccuracy(mover, whiteCpBefore, whiteCpAfter)
+        return Result.success(
+            MoveClassificationResult(
+                classification = classification,
+                scoreAfter = whiteScoreAfter,
+                accuracy = moveAccuracy,
+                scoreBefore = whiteScoreBefore
+            )
+        )
+    }
+
+    private suspend fun analyzeFenCached(
+        fen: String,
+        config: StockfishEngineConfig,
+        assets: StockfishAssets
+    ): Result<UciResult> {
+        val key = PositionCacheKey(
+            fen = fen,
+            depth = config.clampedDepth,
+            moveTimeMs = config.clampedMoveTimeMs,
+            multiPv = config.clampedMultiPv,
+            skillLevel = config.clampedSkillLevel
+        )
+        val cached = cacheMutex.withLock { positionCache[key] }
+        if (cached != null) {
+            return Result.success(cached)
+        }
+
+        _state.value = StockfishState.Analyzing(assets, depth = 0)
+        val result = uciEngine.analyzePosition(
+            fen = fen,
+            config = config,
+            onInfo = { _state.value = StockfishState.Analyzing(assets, depth = it.depth) }
+        ).getOrElse { ex ->
+            val err = (ex as? StockfishException)?.error ?: StockfishError.ProcessDied(ex.message ?: "Analysis failed", ex)
+            _state.value = StockfishState.Error(err, retryable = true)
+            return Result.failure(StockfishException(err))
+        }
+        _state.value = StockfishState.Ready(assets)
+
+        if (result.infosByMultiPv.isNotEmpty()) {
+            cacheMutex.withLock { positionCache[key] = result }
+        }
+        return Result.success(result)
     }
 
     private fun isMovedPieceOfferedAsSacrifice(

@@ -29,6 +29,7 @@ data class UserSettings(
     val showCoordinates: Boolean = true,
     val showLegalMoves: Boolean = true,
     val showGameInfo: Boolean = true,
+    val showEvaluationBar: Boolean = true,
     val boardFlipped: Boolean = false,
     val reducedMotion: Boolean = false,
     val userPerspective: UserPerspective = UserPerspective.SPECTATOR,
@@ -62,6 +63,7 @@ class AppPreferences(
         val SHOW_COORDINATES = booleanPreferencesKey("show_coordinates")
         val SHOW_LEGAL_MOVES = booleanPreferencesKey("show_legal_moves")
         val SHOW_GAME_INFO = booleanPreferencesKey("show_game_info")
+        val SHOW_EVALUATION_BAR = booleanPreferencesKey("show_evaluation_bar")
         val BOARD_FLIPPED = booleanPreferencesKey("board_flipped")
         val REDUCED_MOTION = booleanPreferencesKey("reduced_motion")
         val USER_PERSPECTIVE = stringPreferencesKey("user_perspective")
@@ -95,6 +97,7 @@ class AppPreferences(
             prefs[Keys.SHOW_COORDINATES] = next.showCoordinates
             prefs[Keys.SHOW_LEGAL_MOVES] = next.showLegalMoves
             prefs[Keys.SHOW_GAME_INFO] = next.showGameInfo
+            prefs[Keys.SHOW_EVALUATION_BAR] = next.showEvaluationBar
             prefs[Keys.BOARD_FLIPPED] = next.boardFlipped
             prefs[Keys.REDUCED_MOTION] = next.reducedMotion
             prefs[Keys.USER_PERSPECTIVE] = next.userPerspective.name
@@ -122,6 +125,7 @@ class AppPreferences(
             showCoordinates = prefs[Keys.SHOW_COORDINATES] ?: true,
             showLegalMoves = prefs[Keys.SHOW_LEGAL_MOVES] ?: true,
             showGameInfo = prefs[Keys.SHOW_GAME_INFO] ?: true,
+            showEvaluationBar = prefs[Keys.SHOW_EVALUATION_BAR] ?: true,
             boardFlipped = prefs[Keys.BOARD_FLIPPED] ?: false,
             reducedMotion = prefs[Keys.REDUCED_MOTION] ?: false,
             userPerspective = perspective,

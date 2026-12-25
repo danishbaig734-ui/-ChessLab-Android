@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.AltRoute
 import androidx.compose.material.icons.outlined.Close
@@ -47,6 +48,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.ui.res.painterResource
 import com.example.R
 import com.example.chesslab.chess.analysis.MoveClassification
+import com.example.chesslab.chess.analysis.OpeningInfo
 import com.example.chesslab.chess.model.ExplorationBranch
 import com.example.chesslab.chess.model.GameMove
 import com.example.chesslab.chess.model.PieceColor
@@ -73,6 +75,7 @@ fun MoveHistoryPanel(
     onResetBranch: () -> Unit,
     compactHorizontal: Boolean,
     moveClassifications: Map<Int, MoveClassification> = emptyMap(),
+    detectedOpening: OpeningInfo? = null,
     modifier: Modifier = Modifier
 ) {
     val extras = LocalChessLabExtras.current
@@ -86,6 +89,38 @@ fun MoveHistoryPanel(
         border = BorderStroke(1.dp, extras.hairlineBorder)
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
+            if (detectedOpening != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .testTag("opening_name_banner"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.MenuBook,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp),
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "${detectedOpening.eco} · ${detectedOpening.name}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(extras.hairlineBorder)
+                )
+            }
+
             // Exploration branch bar (clearly visually distinct from original game!)
             AnimatedVisibility(visible = explorationBranch != null && explorationBranch.moves.isNotEmpty()) {
                 val branch = explorationBranch
