@@ -1,0 +1,6 @@
+{
+  "name": "ChessLab",
+  "description": "Offline PGN viewer and interactive chess analysis board with legal move validation and variation exploration.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

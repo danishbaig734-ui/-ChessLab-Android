@@ -1,0 +1,227 @@
+package com.example.chesslab.ui.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ChevronLeft
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.FirstPage
+import androidx.compose.material.icons.outlined.LastPage
+import androidx.compose.material.icons.outlined.ScreenRotationAlt
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.chesslab.chess.model.GameStatus
+import com.example.chesslab.chess.model.PieceColor
+import com.example.ui.theme.JetBrainsMono
+import com.example.ui.theme.LocalChessLabExtras
+
+@Composable
+fun TurnStatusBar(
+    sideToMove: PieceColor,
+    fullMoveNumber: Int,
+    status: GameStatus,
+    isExploring: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val extras = LocalChessLabExtras.current
+
+    val statusBadge: Pair<String, Color>? = when (status) {
+        is GameStatus.Checkmate -> "Checkmate · ${status.winner.displayName} wins" to extras.checkAccent
+        is GameStatus.Stalemate -> "Stalemate" to extras.branchAccent
+        is GameStatus.Draw -> "Draw · ${status.reason.label}" to extras.branchAccent
+        is GameStatus.Check -> "Check" to extras.checkAccent
+        GameStatus.Active -> null
+    }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(11.dp)
+                    .clip(CircleShape)
+                    .background(if (sideToMove == PieceColor.WHITE) Color(0xFFF3F3EC) else Color(0xFF1F2326))
+                    .border(1.dp, Color(0xFF757E78), CircleShape)
+            )
+            Text(
+                text = if (sideToMove == PieceColor.WHITE) {
+                    stringResource(R.string.label_white_to_move)
+                } else {
+                    stringResource(R.string.label_black_to_move)
+                },
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer
+            ) {
+                Text(
+                    text = "Move $fullMoveNumber",
+                    fontFamily = JetBrainsMono,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                )
+            }
+        }
+
+        if (statusBadge != null) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = statusBadge.second.copy(alpha = 0.16f),
+                border = BorderStroke(1.dp, statusBadge.second.copy(alpha = 0.45f))
+            ) {
+                Text(
+                    text = statusBadge.first,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = statusBadge.second,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                )
+            }
+        } else if (isExploring) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = extras.branchContainer,
+                border = BorderStroke(1.dp, extras.branchAccent.copy(alpha = 0.5f))
+            ) {
+                Text(
+                    text = "Branch",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = extras.branchAccent,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun NavigationControlsBar(
+    canGoBack: Boolean,
+    canGoForward: Boolean,
+    onFirst: () -> Unit,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    onLast: () -> Unit,
+    onFlip: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val extras = LocalChessLabExtras.current
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("navigation_controls_bar"),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, extras.hairlineBorder)
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = onFlip,
+                    modifier = Modifier.testTag("nav_flip_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.ScreenRotationAlt,
+                        contentDescription = stringResource(R.string.action_flip_board),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(2.dp))
+
+                IconButton(
+                    onClick = onFirst,
+                    enabled = canGoBack,
+                    modifier = Modifier.testTag("nav_first_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.FirstPage,
+                        contentDescription = stringResource(R.string.action_first_move),
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+
+                IconButton(
+                    onClick = onPrevious,
+                    enabled = canGoBack,
+                    modifier = Modifier.testTag("nav_prev_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.ChevronLeft,
+                        contentDescription = stringResource(R.string.action_previous_move),
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+
+                IconButton(
+                    onClick = onNext,
+                    enabled = canGoForward,
+                    modifier = Modifier.testTag("nav_next_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.ChevronRight,
+                        contentDescription = stringResource(R.string.action_next_move),
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+
+                IconButton(
+                    onClick = onLast,
+                    enabled = canGoForward,
+                    modifier = Modifier.testTag("nav_last_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.LastPage,
+                        contentDescription = stringResource(R.string.action_last_move),
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+            }
+        }
+    }
+}

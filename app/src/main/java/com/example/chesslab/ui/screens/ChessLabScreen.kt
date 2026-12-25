@@ -1,0 +1,526 @@
+package com.example.chesslab.ui.screens
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.FileUpload
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
+import com.example.chesslab.ui.components.ChessBoard
+import com.example.chesslab.ui.components.GameInfoCard
+import com.example.chesslab.ui.components.ImportPgnSheet
+import com.example.chesslab.ui.components.MoveHistoryPanel
+import com.example.chesslab.ui.components.MultiGamePickerSheet
+import com.example.chesslab.ui.components.NavigationControlsBar
+import com.example.chesslab.ui.components.PromotionDialog
+import com.example.chesslab.ui.components.SettingsSheet
+import com.example.chesslab.ui.components.TurnStatusBar
+import com.example.chesslab.ui.state.ChessLabUiState
+import com.example.chesslab.ui.state.ChessLabViewModel
+import com.example.ui.theme.LocalChessLabExtras
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ChessLabScreen(
+    viewModel: ChessLabViewModel
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
+    val extras = LocalChessLabExtras.current
+
+    var pendingExportContent by remember { mutableStateOf<String?>(null) }
+
+    // Zero-permission native Android SAF document picker for .pgn and .txt files
+    val openPgnLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importPgnFromUri(context, uri)
+        }
+    }
+
+    // Zero-permission native Android SAF save dialog for exporting .pgn files
+    val exportPgnLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/x-chess-pgn")
+    ) { uri ->
+        val content = pendingExportContent
+        pendingExportContent = null
+        if (uri != null && content != null) {
+            viewModel.savePgnToUri(context, uri, content)
+        }
+    }
+
+    LaunchedEffect(state.snackbarMessage) {
+        val msg = state.snackbarMessage
+        if (msg != null) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearSnackbar()
+        }
+    }
+
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets.safeDrawing,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background,
+                    titleContentColor = MaterialTheme.colorScheme.onBackground
+                ),
+                title = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(10.dp)
+                                .background(
+                                    color = MaterialTheme.colorScheme.primary,
+                                    shape = RoundedCornerShape(3.dp)
+                                )
+                        )
+                        Text(
+                            text = stringResource(R.string.app_name),
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                },
+                actions = {
+                    FilledTonalButton(
+                        onClick = viewModel::openImportSheet,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        ),
+                        modifier = Modifier
+                            .padding(end = 4.dp)
+                            .testTag("top_import_pgn_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.FileUpload,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.action_import_pgn),
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1
+                        )
+                    }
+
+                    IconButton(
+                        onClick = viewModel::openSettingsSheet,
+                        modifier = Modifier.testTag("top_settings_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Settings,
+                            contentDescription = stringResource(R.string.action_settings),
+                            tint = MaterialTheme.colorScheme.onBackground
+                        )
+                    }
+                }
+            )
+        }
+    ) { innerPadding ->
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .padding(horizontal = 12.dp)
+        ) {
+            val isWideLayout = maxWidth >= 680.dp
+
+            if (isWideLayout) {
+                WideAnalysisLayout(
+                    state = state,
+                    viewModel = viewModel
+                )
+            } else {
+                CompactPhoneLayout(
+                    state = state,
+                    viewModel = viewModel
+                )
+            }
+        }
+    }
+
+    // Pawn promotion dialog
+    state.pendingPromotion?.let { pending ->
+        PromotionDialog(
+            color = pending.color,
+            onSelectPiece = viewModel::confirmPromotion,
+            onDismiss = viewModel::cancelPromotion
+        )
+    }
+
+    // Import PGN modal sheet
+    if (state.showImportSheet) {
+        ImportPgnSheet(
+            draftText = state.importDraftText,
+            errors = state.importErrors,
+            isImporting = state.isImporting,
+            onDraftChange = viewModel::updateImportDraft,
+            onOpenFileClick = {
+                openPgnLauncher.launch(
+                    arrayOf("text/plain", "application/x-chess-pgn", "application/octet-stream", "*/*")
+                )
+            },
+            onLoadClick = { viewModel.importPgnText(state.importDraftText) },
+            onDismiss = viewModel::closeImportSheet
+        )
+    }
+
+    // Multi-game picker sheet
+    if (state.showMultiGameSheet) {
+        MultiGamePickerSheet(
+            games = state.games,
+            selectedIndex = state.selectedGameIndex,
+            onSelectGame = viewModel::selectGame,
+            onDismiss = viewModel::closeMultiGameSheet
+        )
+    }
+
+    // Settings & export sheet
+    if (state.showSettingsSheet) {
+        SettingsSheet(
+            settings = state.settings,
+            hasExplorationBranch = state.hasExplorationBranch,
+            hasImportedGame = state.hasImportedGame,
+            onToggleDarkTheme = viewModel::toggleDarkTheme,
+            onSelectPalette = viewModel::setBoardPalette,
+            onToggleCoordinates = viewModel::toggleCoordinates,
+            onToggleLegalMoves = viewModel::toggleLegalMoves,
+            onToggleGameInfo = viewModel::toggleGameInfo,
+            onCopyPgn = {
+                val pgn = if (state.isExploring && state.hasExplorationBranch) {
+                    viewModel.buildVariationPgnExport() ?: viewModel.buildOriginalPgnExport()
+                } else {
+                    viewModel.buildOriginalPgnExport()
+                }
+                copyToClipboard(context, pgn)
+                viewModel.closeSettingsSheet()
+                viewModel.showMessage(
+                    if (state.isExploring && state.hasExplorationBranch) {
+                        context.getString(R.string.msg_variation_copied)
+                    } else {
+                        context.getString(R.string.msg_pgn_copied)
+                    }
+                )
+            },
+            onExportOriginal = {
+                val pgn = viewModel.buildOriginalPgnExport()
+                val fileName = buildExportFileName(state.game.headers.white, state.game.headers.black, false)
+                pendingExportContent = pgn
+                viewModel.closeSettingsSheet()
+                exportPgnLauncher.launch(fileName)
+            },
+            onExportVariation = {
+                val pgn = viewModel.buildVariationPgnExport()
+                if (pgn == null) {
+                    viewModel.showMessage(context.getString(R.string.msg_no_variation))
+                } else {
+                    val fileName = buildExportFileName(state.game.headers.white, state.game.headers.black, true)
+                    pendingExportContent = pgn
+                    viewModel.closeSettingsSheet()
+                    exportPgnLauncher.launch(fileName)
+                }
+            },
+            onResetBoard = {
+                viewModel.resetBoard()
+                viewModel.closeSettingsSheet()
+            },
+            onClearGame = {
+                viewModel.clearGame()
+                viewModel.closeSettingsSheet()
+            },
+            onDismiss = viewModel::closeSettingsSheet
+        )
+    }
+}
+
+@Composable
+private fun CompactPhoneLayout(
+    state: ChessLabUiState,
+    viewModel: ChessLabViewModel
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(bottom = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        if (state.hasImportedGame) {
+            GameInfoCard(
+                game = state.game,
+                gameCount = state.games.size,
+                selectedGameIndex = state.selectedGameIndex,
+                expanded = state.settings.showGameInfo,
+                onToggleExpanded = viewModel::toggleGameInfo,
+                onSwitchGameClick = viewModel::openMultiGameSheet,
+                modifier = Modifier.widthIn(max = 560.dp)
+            )
+        }
+
+        AnimatedVisibility(visible = state.warnings.isNotEmpty()) {
+            WarningStrip(
+                message = state.warnings.firstOrNull()?.message.orEmpty(),
+                modifier = Modifier.widthIn(max = 560.dp)
+            )
+        }
+
+        TurnStatusBar(
+            sideToMove = state.currentPosition.sideToMove,
+            fullMoveNumber = state.displayedMoveNumber,
+            status = state.currentStatus,
+            isExploring = state.isExploring,
+            modifier = Modifier.widthIn(max = 560.dp)
+        )
+
+        ChessBoard(
+            position = state.currentPosition,
+            status = state.currentStatus,
+            lastMove = state.lastMove,
+            selectedSquare = state.selectedSquare,
+            legalTargets = state.legalTargetsForSelected,
+            flipped = state.settings.boardFlipped,
+            showCoordinates = state.settings.showCoordinates,
+            showLegalMoves = state.settings.showLegalMoves,
+            isExploring = state.isExploring,
+            illegalMoveTick = state.illegalMoveFeedbackTick,
+            onSquareTapped = viewModel::onSquareTapped,
+            onPieceDragged = viewModel::onPieceDragged,
+            modifier = Modifier.widthIn(max = 560.dp)
+        )
+
+        NavigationControlsBar(
+            canGoBack = state.canGoBack,
+            canGoForward = state.canGoForward,
+            onFirst = viewModel::goToFirstMove,
+            onPrevious = viewModel::goToPreviousMove,
+            onNext = viewModel::goToNextMove,
+            onLast = viewModel::goToLastMove,
+            onFlip = viewModel::flipBoard,
+            modifier = Modifier.widthIn(max = 560.dp)
+        )
+
+        MoveHistoryPanel(
+            mainlineMoves = state.game.moves,
+            currentPly = state.currentPly,
+            explorationBranch = state.explorationBranch,
+            isExploring = state.isExploring,
+            branchOffset = state.branchOffset,
+            onSelectMainlinePly = { ply -> viewModel.goToMainlinePly(ply, keepBranch = true) },
+            onSelectBranchOffset = viewModel::goToBranchOffset,
+            onReturnToMainline = { viewModel.returnToMainline() },
+            onUndoExploration = viewModel::undoLastExplorationMove,
+            onResetBranch = viewModel::resetExplorationBranch,
+            compactHorizontal = true,
+            modifier = Modifier.widthIn(max = 560.dp)
+        )
+    }
+}
+
+@Composable
+private fun WideAnalysisLayout(
+    state: ChessLabUiState,
+    viewModel: ChessLabViewModel
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(bottom = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        // Left: Dominant square chessboard
+        Box(
+            modifier = Modifier
+                .weight(1.15f)
+                .fillMaxHeight(),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            ChessBoard(
+                position = state.currentPosition,
+                status = state.currentStatus,
+                lastMove = state.lastMove,
+                selectedSquare = state.selectedSquare,
+                legalTargets = state.legalTargetsForSelected,
+                flipped = state.settings.boardFlipped,
+                showCoordinates = state.settings.showCoordinates,
+                showLegalMoves = state.settings.showLegalMoves,
+                isExploring = state.isExploring,
+                illegalMoveTick = state.illegalMoveFeedbackTick,
+                onSquareTapped = viewModel::onSquareTapped,
+                onPieceDragged = viewModel::onPieceDragged,
+                modifier = Modifier.widthIn(max = 620.dp)
+            )
+        }
+
+        // Right: Game info, status, vertical move history, and navigation controls
+        Column(
+            modifier = Modifier
+                .weight(0.95f)
+                .fillMaxHeight(),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (state.hasImportedGame) {
+                GameInfoCard(
+                    game = state.game,
+                    gameCount = state.games.size,
+                    selectedGameIndex = state.selectedGameIndex,
+                    expanded = state.settings.showGameInfo,
+                    onToggleExpanded = viewModel::toggleGameInfo,
+                    onSwitchGameClick = viewModel::openMultiGameSheet
+                )
+            }
+
+            AnimatedVisibility(visible = state.warnings.isNotEmpty()) {
+                WarningStrip(message = state.warnings.firstOrNull()?.message.orEmpty())
+            }
+
+            TurnStatusBar(
+                sideToMove = state.currentPosition.sideToMove,
+                fullMoveNumber = state.displayedMoveNumber,
+                status = state.currentStatus,
+                isExploring = state.isExploring
+            )
+
+            MoveHistoryPanel(
+                mainlineMoves = state.game.moves,
+                currentPly = state.currentPly,
+                explorationBranch = state.explorationBranch,
+                isExploring = state.isExploring,
+                branchOffset = state.branchOffset,
+                onSelectMainlinePly = { ply -> viewModel.goToMainlinePly(ply, keepBranch = true) },
+                onSelectBranchOffset = viewModel::goToBranchOffset,
+                onReturnToMainline = { viewModel.returnToMainline() },
+                onUndoExploration = viewModel::undoLastExplorationMove,
+                onResetBranch = viewModel::resetExplorationBranch,
+                compactHorizontal = false,
+                modifier = Modifier.weight(1f)
+            )
+
+            NavigationControlsBar(
+                canGoBack = state.canGoBack,
+                canGoForward = state.canGoForward,
+                onFirst = viewModel::goToFirstMove,
+                onPrevious = viewModel::goToPreviousMove,
+                onNext = viewModel::goToNextMove,
+                onLast = viewModel::goToLastMove,
+                onFlip = viewModel::flipBoard
+            )
+        }
+    }
+}
+
+@Composable
+private fun WarningStrip(
+    message: String,
+    modifier: Modifier = Modifier
+) {
+    val extras = LocalChessLabExtras.current
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("pgn_warning_banner"),
+        shape = RoundedCornerShape(10.dp),
+        color = extras.branchContainer.copy(alpha = 0.65f),
+        border = BorderStroke(1.dp, extras.branchAccent.copy(alpha = 0.45f))
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Info,
+                contentDescription = null,
+                tint = extras.branchAccent,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+    }
+}
+
+private fun copyToClipboard(context: Context, text: String) {
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    clipboard.setPrimaryClip(ClipData.newPlainText("ChessLab PGN", text))
+}
+
+private fun buildExportFileName(white: String, black: String, isVariation: Boolean): String {
+    val cleanW = white.replace(Regex("[^A-Za-z0-9_-]"), "_").take(16).ifBlank { "White" }
+    val cleanB = black.replace(Regex("[^A-Za-z0-9_-]"), "_").take(16).ifBlank { "Black" }
+    val suffix = if (isVariation) "_variation" else ""
+    return "${cleanW}_vs_${cleanB}${suffix}.pgn"
+}

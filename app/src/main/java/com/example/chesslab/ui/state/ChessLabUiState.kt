@@ -1,0 +1,78 @@
+package com.example.chesslab.ui.state
+
+import com.example.chesslab.chess.model.ChessGame
+import com.example.chesslab.chess.model.ExplorationBranch
+import com.example.chesslab.chess.model.GameMove
+import com.example.chesslab.chess.model.GameStatus
+import com.example.chesslab.chess.model.Move
+import com.example.chesslab.chess.model.PgnError
+import com.example.chesslab.chess.model.PgnWarning
+import com.example.chesslab.chess.model.PieceColor
+import com.example.chesslab.chess.model.Position
+import com.example.chesslab.chess.model.Square
+import com.example.chesslab.data.UserSettings
+
+data class PendingPromotion(
+    val from: Square,
+    val to: Square,
+    val color: PieceColor
+)
+
+data class ChessLabUiState(
+    val games: List<ChessGame> = emptyList(),
+    val selectedGameIndex: Int = 0,
+    val game: ChessGame = ChessGame.empty(),
+    val currentPly: Int = 0,
+    val isExploring: Boolean = false,
+    val explorationBranch: ExplorationBranch? = null,
+    val branchOffset: Int = 0,
+    val currentPosition: Position = Position.STARTING,
+    val currentStatus: GameStatus = GameStatus.Active,
+    val lastMove: Move? = null,
+    val selectedSquare: Square? = null,
+    val legalTargetsForSelected: Map<Square, Move> = emptyMap(),
+    val pendingPromotion: PendingPromotion? = null,
+    val illegalMoveFeedbackTick: Int = 0,
+    val warnings: List<PgnWarning> = emptyList(),
+    val importErrors: List<PgnError> = emptyList(),
+    val isImporting: Boolean = false,
+    val showImportSheet: Boolean = false,
+    val showSettingsSheet: Boolean = false,
+    val showMultiGameSheet: Boolean = false,
+    val importDraftText: String = "",
+    val settings: UserSettings = UserSettings(),
+    val snackbarMessage: String? = null
+) {
+    val hasImportedGame: Boolean
+        get() = game.rawPgn.isNotBlank() || game.moves.isNotEmpty() || game.isCustomStartPosition
+
+    val hasMultipleGames: Boolean
+        get() = games.size > 1
+
+    val hasExplorationBranch: Boolean
+        get() = explorationBranch != null && explorationBranch.moves.isNotEmpty()
+
+    val canGoBack: Boolean
+        get() = if (isExploring && explorationBranch != null) {
+            branchOffset > 0 || explorationBranch.branchFromPly > 0
+        } else {
+            currentPly > 0
+        }
+
+    val canGoForward: Boolean
+        get() = if (isExploring && explorationBranch != null) {
+            branchOffset < explorationBranch.moves.size
+        } else {
+            currentPly < game.moves.size
+        }
+
+    val displayedMoveNumber: Int
+        get() = currentPosition.fullMoveNumber
+
+    val lastAppliedMove: GameMove?
+        get() = if (isExploring && explorationBranch != null && branchOffset > 0) {
+            explorationBranch.moves.getOrNull(branchOffset - 1)
+        } else {
+            game.moveAtPly(currentPly)
+        }
+}
