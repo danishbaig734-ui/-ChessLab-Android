@@ -89,8 +89,8 @@ class StockfishStorageManager(
 
             _state.value = StockfishState.Verifying()
             if (!isValidBundledBinary(candidate)) {
-                val err = StockfishError.BinaryNotBundled("Stockfish binary not bundled")
-                _state.value = StockfishState.Error(err, retryable = false)
+                val err = StockfishError.IoFailure("Bundled Stockfish binary is invalid or corrupt.")
+                _state.value = StockfishState.Error(err, retryable = true)
                 return@withContext Result.failure(StockfishException(err))
             }
 

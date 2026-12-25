@@ -174,7 +174,7 @@ class StockfishIntegrationTest {
             supportedAbisProvider = { listOf("arm64-v8a") }
         )
         assertNull(invalidMgr.findInstalledAssets())
-        assertTrue((invalidMgr.ensureEngineReady().exceptionOrNull() as StockfishException).error is StockfishError.BinaryNotBundled)
+        assertTrue((invalidMgr.ensureEngineReady().exceptionOrNull() as StockfishException).error is StockfishError.IoFailure)
 
         // 3) Valid ELF binary in nativeLibraryDir -> ready without network or filesDir copy
         val validDir = File(tempDir, "valid_lib").apply { mkdirs() }

@@ -64,7 +64,7 @@ class StockfishEngineManager(
         val assetsResult = storageManager.ensureEngineReady()
         val assets = assetsResult.getOrElse { ex ->
             val err = (ex as? StockfishException)?.error
-                ?: StockfishError.BinaryNotBundled()
+                ?: StockfishError.IoFailure(ex.message ?: "Failed to prepare Stockfish.", ex)
             _state.value = StockfishState.Error(
                 error = err,
                 retryable = err !is StockfishError.BinaryNotBundled && err !is StockfishError.UnsupportedAbi
