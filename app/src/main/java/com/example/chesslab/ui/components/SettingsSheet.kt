@@ -208,17 +208,15 @@ fun SettingsSheet(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 listOf(
-                    SoundEvent.MOVE,
+                    SoundEvent.MOVE_SELF,
+                    SoundEvent.MOVE_OPPONENT,
                     SoundEvent.CAPTURE,
                     SoundEvent.CASTLE,
                     SoundEvent.PROMOTE,
                     SoundEvent.CHECK,
                     SoundEvent.CHECKMATE,
-                    SoundEvent.VICTORY,
                     SoundEvent.DRAW,
-                    SoundEvent.TIMEOUT,
-                    SoundEvent.ILLEGAL,
-                    SoundEvent.SELECT
+                    SoundEvent.ILLEGAL
                 ).forEach { ev ->
                     Surface(
                         onClick = { onPreviewSound(ev) },

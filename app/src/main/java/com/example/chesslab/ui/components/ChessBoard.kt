@@ -68,7 +68,7 @@ private val SLIDE_TWEEN = tween<Float>(durationMillis = 190, easing = FastOutSlo
 private val CAPTURE_TWEEN = tween<Float>(durationMillis = 360, easing = FastOutSlowInEasing)
 private val SELECTION_TWEEN = tween<Float>(durationMillis = 130)
 private val SHAKE_TWEEN = tween<Float>(durationMillis = 42)
-private val ZERO_SQUARE_OFFSET = Offset.Zero
+private const val PIECE_PADDING_FRACTION = 0.08f // 84% piece size centered inside square
 
 @Composable
 fun ChessBoard(
@@ -198,16 +198,13 @@ fun ChessBoard(
             modifier = Modifier.fillMaxSize()
         )
 
-        // Layer 2: Dynamic overlays (last move, selection pulse, check glow, capture ring, legal dots)
+        // Layer 2: Square overlays (last move, selection pulse, check glow, capture ring pulse)
         BoardHighlightsLayer(
-            position = position,
             lastMove = lastMove,
             selectedSquare = selectedSquare,
             checkedKingSquare = checkedKingSquare,
             isCheckmate = isCheckmate,
             isExploring = isExploring,
-            showLegalMoves = showLegalMoves,
-            legalTargets = legalTargets,
             flipped = flipped,
             boardColors = boardColors,
             checkAccent = extras.checkAccent,
@@ -284,7 +281,20 @@ fun ChessBoard(
             modifier = Modifier.fillMaxSize()
         )
 
-        // Layer 5: Floating dragged piece under finger (position updated strictly in graphicsLayer)
+        // Layer 5: Legal move dots & capture rings rendered above pieces so indicators are never occluded
+        if (showLegalMoves && legalTargets.isNotEmpty()) {
+            LegalMovesOverlayLayer(
+                position = position,
+                legalTargets = legalTargets,
+                flipped = flipped,
+                boardColors = boardColors,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(5f)
+            )
+        }
+
+        // Layer 6: Floating dragged piece under finger (position updated strictly in graphicsLayer)
         FloatingDraggedPiece(
             draggingPieceState = draggingPieceState,
             dragFingerPosState = dragFingerPosState,
@@ -391,14 +401,11 @@ private fun StaticBoardBackground(
 
 @Composable
 private fun BoardHighlightsLayer(
-    position: Position,
     lastMove: Move?,
     selectedSquare: Square?,
     checkedKingSquare: Square?,
     isCheckmate: Boolean,
     isExploring: Boolean,
-    showLegalMoves: Boolean,
-    legalTargets: Map<Square, Move>,
     flipped: Boolean,
     boardColors: BoardColors,
     checkAccent: Color,
@@ -479,30 +486,41 @@ private fun BoardHighlightsLayer(
             }
         }
 
-        // Legal move indicators (iterate only over legalTargets instead of scanning all 64 squares)
-        if (showLegalMoves && legalTargets.isNotEmpty()) {
-            val dotRadius = sqW * 0.165f
-            val ringRadius = sqW * 0.44f
-            val ringStroke = Stroke(width = sqW * 0.085f)
-            for ((sq, legalMove) in legalTargets) {
-                val col = if (flipped) 7 - sq.file else sq.file
-                val row = if (flipped) sq.rank else 7 - sq.rank
-                val center = Offset(col * sqW + sqW / 2f, row * sqH + sqH / 2f)
-                val targetOccupied = position.pieceAt(sq) != null || legalMove.isEnPassant
-                if (targetOccupied) {
-                    drawCircle(
-                        color = boardColors.captureRing,
-                        radius = ringRadius,
-                        center = center,
-                        style = ringStroke
-                    )
-                } else {
-                    drawCircle(
-                        color = boardColors.legalDot,
-                        radius = dotRadius,
-                        center = center
-                    )
-                }
+    }
+}
+
+@Composable
+private fun LegalMovesOverlayLayer(
+    position: Position,
+    legalTargets: Map<Square, Move>,
+    flipped: Boolean,
+    boardColors: BoardColors,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val sqW = size.width / 8f
+        val sqH = size.height / 8f
+        val dotRadius = sqW * 0.165f
+        val ringRadius = sqW * 0.44f
+        val ringStroke = Stroke(width = sqW * 0.085f)
+        for ((sq, legalMove) in legalTargets) {
+            val col = if (flipped) 7 - sq.file else sq.file
+            val row = if (flipped) sq.rank else 7 - sq.rank
+            val center = Offset(col * sqW + sqW / 2f, row * sqH + sqH / 2f)
+            val targetOccupied = position.pieceAt(sq) != null || legalMove.isEnPassant
+            if (targetOccupied) {
+                drawCircle(
+                    color = boardColors.captureRing,
+                    radius = ringRadius,
+                    center = center,
+                    style = ringStroke
+                )
+            } else {
+                drawCircle(
+                    color = boardColors.legalDot,
+                    radius = dotRadius,
+                    center = center
+                )
             }
         }
     }
@@ -539,7 +557,7 @@ private fun PiecesLayer(
     draggingFromState: State<Square?>,
     modifier: Modifier = Modifier
 ) {
-    val piecePadding = squareSizeDp * 0.055f
+    val piecePadding = squareSizeDp * PIECE_PADDING_FRACTION
     val squares = position.squares
 
     Box(modifier = modifier) {
@@ -552,16 +570,14 @@ private fun PiecesLayer(
                 val baseOffsetX = targetCol * squareSizePx
                 val baseOffsetY = targetRow * squareSizePx
                 val isLastMovedPiece = lastMove != null && lastMove.to == sq
-                val slideStartDelta = if (isLastMovedPiece) {
+                val slideDeltaX = if (isLastMovedPiece) {
                     val fromCol = if (flipped) 7 - lastMove.from.file else lastMove.from.file
+                    (fromCol - targetCol) * squareSizePx
+                } else 0f
+                val slideDeltaY = if (isLastMovedPiece) {
                     val fromRow = if (flipped) lastMove.from.rank else 7 - lastMove.from.rank
-                    Offset(
-                        x = (fromCol - targetCol) * squareSizePx,
-                        y = (fromRow - targetRow) * squareSizePx
-                    )
-                } else {
-                    ZERO_SQUARE_OFFSET
-                }
+                    (fromRow - targetRow) * squareSizePx
+                } else 0f
                 val pieceDesc = remember(piece, sq) {
                     "${piece.color.displayName} ${piece.type.displayName} on ${sq.algebraic}"
                 }
@@ -571,8 +587,8 @@ private fun PiecesLayer(
                         .zIndex(if (isLastMovedPiece) 4f else 1f)
                         .graphicsLayer {
                             val inv = if (isLastMovedPiece) 1f - slideProgress.value else 0f
-                            translationX = baseOffsetX + slideStartDelta.x * inv
-                            translationY = baseOffsetY + slideStartDelta.y * inv
+                            translationX = baseOffsetX + slideDeltaX * inv
+                            translationY = baseOffsetY + slideDeltaY * inv
                             alpha = if (draggingFromState.value == sq) 0.28f else 1f
                         }
                         .size(squareSizeDp)

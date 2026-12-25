@@ -3,7 +3,8 @@ package com.example.chesslab.audio
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.SoundPool
-import android.os.SystemClock
+import android.os.Handler
+import android.os.Looper
 import com.example.R
 import com.example.chesslab.chess.model.GameMove
 import com.example.chesslab.chess.model.GameStatus
@@ -13,8 +14,9 @@ import com.example.chesslab.chess.model.UserPerspective
 import com.example.chesslab.data.UserSettings
 
 enum class SoundEvent(val label: String) {
-    SELECT("Select"),
-    MOVE("Move"),
+    MOVE_SELF("Move"),
+    MOVE_OPPONENT("Opponent"),
+    ILLEGAL("Illegal"),
     CAPTURE("Capture"),
     CASTLE("Castle"),
     PROMOTE("Promotion"),
@@ -22,16 +24,31 @@ enum class SoundEvent(val label: String) {
     CHECKMATE("Checkmate"),
     VICTORY("Victory"),
     DRAW("Draw"),
-    TIMEOUT("Timeout"),
-    ILLEGAL("Illegal")
+    TIMEOUT("Timeout")
 }
 
 /**
- * Pure, testable mapping from chess moves & endings to the single best [SoundEvent].
+ * Pure, testable mapping from chess moves, sides & endings to the single best [SoundEvent].
+ * Piece selection is intentionally silent and never mapped to a sound.
  */
 object SoundEventResolver {
 
-    fun forMove(move: GameMove): SoundEvent {
+    /**
+     * Resolves which side counts as the player from board/app state rather than hardcoding White:
+     * honors explicit [UserPerspective.WHITE]/[UserPerspective.BLACK], and when in
+     * [UserPerspective.SPECTATOR] follows board orientation (bottom side: White unless flipped).
+     */
+    fun playerSide(settings: UserSettings): PieceColor = when (settings.userPerspective) {
+        UserPerspective.WHITE -> PieceColor.WHITE
+        UserPerspective.BLACK -> PieceColor.BLACK
+        UserPerspective.SPECTATOR -> if (settings.boardFlipped) PieceColor.BLACK else PieceColor.WHITE
+    }
+
+    fun moveSoundForSide(side: PieceColor, settings: UserSettings): SoundEvent {
+        return if (side == playerSide(settings)) SoundEvent.MOVE_SELF else SoundEvent.MOVE_OPPONENT
+    }
+
+    fun forMove(move: GameMove, settings: UserSettings = UserSettings()): SoundEvent {
         return when {
             move.statusAfter is GameStatus.Checkmate -> SoundEvent.CHECKMATE
             move.statusAfter is GameStatus.Stalemate || move.statusAfter is GameStatus.Draw -> SoundEvent.DRAW
@@ -39,7 +56,7 @@ object SoundEventResolver {
             move.move.promotion != null -> SoundEvent.PROMOTE
             move.move.castling != null -> SoundEvent.CASTLE
             move.move.isCapture -> SoundEvent.CAPTURE
-            else -> SoundEvent.MOVE
+            else -> moveSoundForSide(move.side, settings)
         }
     }
 
@@ -74,8 +91,11 @@ object SoundEventResolver {
         if (settings.soundVolume <= 0.001f) return false
         if (isNavigation && !settings.soundNavigationEnabled) return false
         return when (event) {
-            SoundEvent.SELECT, SoundEvent.MOVE, SoundEvent.CASTLE, SoundEvent.PROMOTE, SoundEvent.ILLEGAL ->
-                settings.soundMoveEnabled
+            SoundEvent.MOVE_SELF,
+            SoundEvent.MOVE_OPPONENT,
+            SoundEvent.CASTLE,
+            SoundEvent.PROMOTE,
+            SoundEvent.ILLEGAL -> settings.soundMoveEnabled
             SoundEvent.CAPTURE -> settings.soundCaptureEnabled
             SoundEvent.CHECK, SoundEvent.CHECKMATE -> settings.soundCheckMateEnabled
             SoundEvent.VICTORY, SoundEvent.DRAW, SoundEvent.TIMEOUT -> settings.soundGameEndEnabled
@@ -85,6 +105,12 @@ object SoundEventResolver {
 
 interface ChessSoundController {
     fun play(event: SoundEvent, settings: UserSettings, isNavigation: Boolean = false, forcePreview: Boolean = false)
+    fun playMoveThenTerminal(
+        moveEvent: SoundEvent,
+        terminalEvent: SoundEvent,
+        settings: UserSettings,
+        isNavigation: Boolean = false
+    )
     fun setAppInBackground(inBackground: Boolean)
     fun stopAll()
     fun release()
@@ -92,23 +118,47 @@ interface ChessSoundController {
 
 /**
  * Low-latency preloaded [SoundPool] audio controller for ChessLab.
- * Prevents overlapping piles, respects settings and Android lifecycle, and releases cleanly.
+ *
+ * Preloads all audio assets once at startup with a high stream limit so rapid
+ * move-stepping fires every trigger without blocking or dropping sounds.
  */
-class ChessSoundPlayer(context: Context) : ChessSoundController {
+class ChessSoundPlayer(
+    context: Context,
+    var movePitch: Float = DEFAULT_MOVE_PITCH
+) : ChessSoundController {
 
     private var soundPool: SoundPool? = null
     private val loadedIds = mutableMapOf<SoundEvent, Int>()
     private val readyIds = mutableSetOf<Int>()
-    private var activeStreamId: Int = 0
-    private var lastPlayedEvent: SoundEvent? = null
-    private var lastPlayedAtMs: Long = 0L
+    private val recentStreams = IntArray(MAX_STREAMS)
+    private var streamCursor = 0
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingTerminalRunnable: Runnable? = null
+
     @Volatile
     private var isBackgrounded: Boolean = false
     @Volatile
     private var released: Boolean = false
 
-    private companion object {
-        const val DUPLICATE_SUPPRESS_WINDOW_MS = 45L
+    companion object {
+        const val MAX_STREAMS: Int = 12
+        const val DEFAULT_MOVE_PITCH: Float = 1.0f
+        const val DEFAULT_RATE: Float = 1.0f
+        const val TERMINAL_AFTER_MOVE_DELAY_MS: Long = 160L
+
+        internal val RAW_RESOURCE_MAP: Map<SoundEvent, Int> = mapOf(
+            SoundEvent.MOVE_SELF to R.raw.move_self,
+            SoundEvent.MOVE_OPPONENT to R.raw.move_opponent,
+            SoundEvent.ILLEGAL to R.raw.illegal,
+            SoundEvent.CAPTURE to R.raw.crm_capture,
+            SoundEvent.CASTLE to R.raw.castle,
+            SoundEvent.PROMOTE to R.raw.promote,
+            SoundEvent.CHECK to R.raw.move_check,
+            SoundEvent.CHECKMATE to R.raw.game_end,
+            SoundEvent.VICTORY to R.raw.game_end,
+            SoundEvent.DRAW to R.raw.game_draw,
+            SoundEvent.TIMEOUT to R.raw.game_end
+        )
     }
 
     init {
@@ -117,7 +167,7 @@ class ChessSoundPlayer(context: Context) : ChessSoundController {
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
             .build()
         val pool = SoundPool.Builder()
-            .setMaxStreams(2)
+            .setMaxStreams(MAX_STREAMS)
             .setAudioAttributes(attrs)
             .build()
         pool.setOnLoadCompleteListener { _, sampleId, status ->
@@ -128,28 +178,49 @@ class ChessSoundPlayer(context: Context) : ChessSoundController {
         soundPool = pool
 
         val appCtx = context.applicationContext
-        val rawMap = mapOf(
-            SoundEvent.SELECT to R.raw.sfx_select,
-            SoundEvent.MOVE to R.raw.sfx_move,
-            SoundEvent.CAPTURE to R.raw.sfx_capture,
-            SoundEvent.CASTLE to R.raw.sfx_castle,
-            SoundEvent.PROMOTE to R.raw.sfx_promote,
-            SoundEvent.CHECK to R.raw.sfx_check,
-            SoundEvent.CHECKMATE to R.raw.sfx_checkmate,
-            SoundEvent.VICTORY to R.raw.sfx_victory,
-            SoundEvent.DRAW to R.raw.sfx_draw,
-            SoundEvent.TIMEOUT to R.raw.sfx_timeout,
-            SoundEvent.ILLEGAL to R.raw.sfx_illegal
-        )
-        rawMap.forEach { (event, resId) ->
-            runCatching {
-                val id = pool.load(appCtx, resId, 1)
-                loadedIds[event] = id
+        val loadedByResId = mutableMapOf<Int, Int>()
+        RAW_RESOURCE_MAP.forEach { (event, resId) ->
+            val sampleId = loadedByResId.getOrPut(resId) {
+                runCatching { pool.load(appCtx, resId, 1) }.getOrDefault(0)
+            }
+            if (sampleId != 0) {
+                loadedIds[event] = sampleId
             }
         }
     }
 
     override fun play(
+        event: SoundEvent,
+        settings: UserSettings,
+        isNavigation: Boolean,
+        forcePreview: Boolean
+    ) {
+        cancelPendingTerminal()
+        playImmediate(event, settings, isNavigation, forcePreview)
+    }
+
+    override fun playMoveThenTerminal(
+        moveEvent: SoundEvent,
+        terminalEvent: SoundEvent,
+        settings: UserSettings,
+        isNavigation: Boolean
+    ) {
+        cancelPendingTerminal()
+        if (released || isBackgrounded) return
+
+        // Guarantee a mating/terminal move never plays the check alert before the terminal sound.
+        val safeTerminalEvent = if (terminalEvent == SoundEvent.CHECK) SoundEvent.CHECKMATE else terminalEvent
+        playImmediate(moveEvent, settings, isNavigation, forcePreview = false)
+
+        val runnable = Runnable {
+            pendingTerminalRunnable = null
+            playImmediate(safeTerminalEvent, settings, isNavigation, forcePreview = false)
+        }
+        pendingTerminalRunnable = runnable
+        mainHandler.postDelayed(runnable, TERMINAL_AFTER_MOVE_DELAY_MS)
+    }
+
+    private fun playImmediate(
         event: SoundEvent,
         settings: UserSettings,
         isNavigation: Boolean,
@@ -168,22 +239,23 @@ class ChessSoundPlayer(context: Context) : ChessSoundController {
         val ready = synchronized(readyIds) { sampleId in readyIds }
         if (!ready) return
 
-        // Prevent duplicate rapid playback of the exact same event without blocking rapid distinct moves
-        val nowMs = SystemClock.elapsedRealtime()
-        if (!forcePreview && lastPlayedEvent == event && (nowMs - lastPlayedAtMs) < DUPLICATE_SUPPRESS_WINDOW_MS) {
-            return
-        }
-
-        // Stop previous stream to avoid overlapping sound clutter (fire-and-forget, never awaits)
-        if (activeStreamId != 0) {
-            pool.stop(activeStreamId)
-            activeStreamId = 0
-        }
-
         val vol = settings.soundVolume.coerceIn(0f, 1f)
-        activeStreamId = pool.play(sampleId, vol, vol, 1, 0, 1.0f)
-        lastPlayedEvent = event
-        lastPlayedAtMs = nowMs
+        val rate = if (event == SoundEvent.MOVE_SELF || event == SoundEvent.MOVE_OPPONENT) {
+            movePitch.coerceIn(0.5f, 2.0f)
+        } else {
+            DEFAULT_RATE
+        }
+        // Fire-and-forget: never blocks and does not cut off prior streams during rapid stepping.
+        val streamId = pool.play(sampleId, vol, vol, 1, 0, rate)
+        if (streamId != 0) {
+            recentStreams[streamCursor] = streamId
+            streamCursor = (streamCursor + 1) % recentStreams.size
+        }
+    }
+
+    private fun cancelPendingTerminal() {
+        pendingTerminalRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingTerminalRunnable = null
     }
 
     override fun setAppInBackground(inBackground: Boolean) {
@@ -194,11 +266,16 @@ class ChessSoundPlayer(context: Context) : ChessSoundController {
     }
 
     override fun stopAll() {
+        cancelPendingTerminal()
         val pool = soundPool ?: return
-        if (activeStreamId != 0) {
-            pool.stop(activeStreamId)
-            activeStreamId = 0
+        for (i in recentStreams.indices) {
+            val streamId = recentStreams[i]
+            if (streamId != 0) {
+                pool.stop(streamId)
+                recentStreams[i] = 0
+            }
         }
+        streamCursor = 0
     }
 
     override fun release() {

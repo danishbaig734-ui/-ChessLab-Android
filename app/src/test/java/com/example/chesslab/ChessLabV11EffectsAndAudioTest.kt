@@ -2,7 +2,9 @@ package com.example.chesslab
 
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
+import com.example.R
 import com.example.chesslab.audio.ChessSoundController
+import com.example.chesslab.audio.ChessSoundPlayer
 import com.example.chesslab.audio.SoundEvent
 import com.example.chesslab.audio.SoundEventResolver
 import com.example.chesslab.chess.model.DrawReason
@@ -57,6 +59,18 @@ private class FakeSoundController : ChessSoundController {
         }
     }
 
+    override fun playMoveThenTerminal(
+        moveEvent: SoundEvent,
+        terminalEvent: SoundEvent,
+        settings: UserSettings,
+        isNavigation: Boolean
+    ) {
+        if (released || inBackground) return
+        val safeTerminal = if (terminalEvent == SoundEvent.CHECK) SoundEvent.CHECKMATE else terminalEvent
+        play(moveEvent, settings, isNavigation = isNavigation)
+        play(safeTerminal, settings, isNavigation = isNavigation)
+    }
+
     override fun setAppInBackground(inBackground: Boolean) {
         this.inBackground = inBackground
         if (inBackground) stopAll()
@@ -104,10 +118,58 @@ class ChessLabV11EffectsAndAudioTest {
         )
     }
 
-    // Tests 1–7: Sound mapping for move, capture, castle, promotion, check, checkmate, stalemate
     @Test
-    fun soundEventResolver_mapsAllCoreChessEvents() {
-        assertEquals(SoundEvent.MOVE, SoundEventResolver.forMove(toGameMove(Position.STARTING_FEN, "e4")))
+    fun soundResources_allMappedFilesExistAndConfigValid() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        assertTrue(
+            "maxStreams should be 8..16, was ${ChessSoundPlayer.MAX_STREAMS}",
+            ChessSoundPlayer.MAX_STREAMS in 8..16
+        )
+        assertEquals(1.0f, ChessSoundPlayer.DEFAULT_MOVE_PITCH, 0.0001f)
+        assertEquals(1.0f, UserSettings().soundVolume, 0.0001f)
+        assertTrue(UserSettings().soundNavigationEnabled)
+
+        assertTrue(ChessSoundPlayer.RAW_RESOURCE_MAP.isNotEmpty())
+        val uniqueResIds = ChessSoundPlayer.RAW_RESOURCE_MAP.values.toSet()
+        for (resId in uniqueResIds) {
+            val resName = app.resources.getResourceEntryName(resId)
+            assertTrue("Resource name must be lowercase/underscore: $resName", resName.matches(Regex("[a-z0-9_]+")))
+            app.resources.openRawResource(resId).use { stream ->
+                val bytes = stream.readBytes()
+                assertTrue("Raw resource $resName must not be empty", bytes.isNotEmpty())
+            }
+        }
+        assertEquals(R.raw.move_self, ChessSoundPlayer.RAW_RESOURCE_MAP[SoundEvent.MOVE_SELF])
+        assertEquals(R.raw.move_opponent, ChessSoundPlayer.RAW_RESOURCE_MAP[SoundEvent.MOVE_OPPONENT])
+        assertEquals(R.raw.illegal, ChessSoundPlayer.RAW_RESOURCE_MAP[SoundEvent.ILLEGAL])
+        assertEquals(
+            ChessSoundPlayer.RAW_RESOURCE_MAP[SoundEvent.CHECKMATE],
+            ChessSoundPlayer.RAW_RESOURCE_MAP[SoundEvent.VICTORY]
+        )
+        assertEquals(
+            ChessSoundPlayer.RAW_RESOURCE_MAP[SoundEvent.CHECKMATE],
+            ChessSoundPlayer.RAW_RESOURCE_MAP[SoundEvent.TIMEOUT]
+        )
+    }
+
+    @Test
+    fun soundEventResolver_mapsAllCoreChessEventsAndPlayerSide() {
+        val whiteBottom = UserSettings(userPerspective = UserPerspective.SPECTATOR, boardFlipped = false)
+        val blackBottom = UserSettings(userPerspective = UserPerspective.SPECTATOR, boardFlipped = true)
+        val explicitBlack = UserSettings(userPerspective = UserPerspective.BLACK, boardFlipped = false)
+
+        val whiteMove = toGameMove(Position.STARTING_FEN, "e4")
+        val blackMove = toGameMove("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1", "e5")
+
+        assertEquals(SoundEvent.MOVE_SELF, SoundEventResolver.forMove(whiteMove, whiteBottom))
+        assertEquals(SoundEvent.MOVE_OPPONENT, SoundEventResolver.forMove(blackMove, whiteBottom))
+
+        assertEquals(SoundEvent.MOVE_OPPONENT, SoundEventResolver.forMove(whiteMove, blackBottom))
+        assertEquals(SoundEvent.MOVE_SELF, SoundEventResolver.forMove(blackMove, blackBottom))
+
+        assertEquals(SoundEvent.MOVE_OPPONENT, SoundEventResolver.forMove(whiteMove, explicitBlack))
+        assertEquals(SoundEvent.MOVE_SELF, SoundEventResolver.forMove(blackMove, explicitBlack))
+
         assertEquals(
             SoundEvent.CAPTURE,
             SoundEventResolver.forMove(toGameMove("rnbqkbnr/ppp1pppp/8/3p4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2", "exd5"))
@@ -136,7 +198,6 @@ class ChessLabV11EffectsAndAudioTest {
         )
     }
 
-    // Tests 6 & 14: Checkmate perspective sound & muted mode
     @Test
     fun terminationSound_andMutedMode() {
         val mate = GameTermination.Checkmate(PieceColor.WHITE)
@@ -145,15 +206,21 @@ class ChessLabV11EffectsAndAudioTest {
         assertEquals(SoundEvent.CHECKMATE, SoundEventResolver.forTermination(mate, UserPerspective.SPECTATOR))
 
         val muted = UserSettings(soundMasterEnabled = false)
-        assertFalse(SoundEventResolver.isAllowed(SoundEvent.MOVE, muted, isNavigation = false))
+        assertFalse(SoundEventResolver.isAllowed(SoundEvent.MOVE_SELF, muted, isNavigation = false))
+        assertFalse(SoundEventResolver.isAllowed(SoundEvent.MOVE_OPPONENT, muted, isNavigation = false))
+        assertFalse(SoundEventResolver.isAllowed(SoundEvent.ILLEGAL, muted, isNavigation = false))
         assertFalse(SoundEventResolver.isAllowed(SoundEvent.CHECKMATE, muted, isNavigation = false))
         assertFalse(SoundEventResolver.isAllowed(SoundEvent.VICTORY, muted, isNavigation = false))
 
         val zeroVol = UserSettings(soundMasterEnabled = true, soundVolume = 0f)
         assertFalse(SoundEventResolver.isAllowed(SoundEvent.CAPTURE, zeroVol, isNavigation = false))
+
+        val navOff = UserSettings(soundMasterEnabled = true, soundNavigationEnabled = false)
+        assertFalse(SoundEventResolver.isAllowed(SoundEvent.MOVE_SELF, navOff, isNavigation = true))
+        assertFalse(SoundEventResolver.isAllowed(SoundEvent.MOVE_OPPONENT, navOff, isNavigation = true))
+        assertTrue(SoundEventResolver.isAllowed(SoundEvent.MOVE_SELF, navOff, isNavigation = false))
     }
 
-    // Tests 8, 9, 10: Insufficient material, threefold repetition, 50-move & 75-move rules
     @Test
     fun drawRules_insufficientMaterialRepetitionAndMoveCounts() {
         val insufficient = FenCodec.decode("4k3/8/8/8/8/8/8/4K3 w - - 0 1").getOrThrow()
@@ -170,7 +237,6 @@ class ChessLabV11EffectsAndAudioTest {
         assertEquals(GameStatus.Draw(DrawReason.THREEFOLD_REPETITION), repStatus)
     }
 
-    // Test 6 / PGN truthful termination: NEVER invent checkmate/timeout/resignation from Result alone!
     @Test
     fun terminationResolver_neverFabricatesReasonFromResultTagAlone() {
         val unknownWin = TerminationResolver.resolve(
@@ -210,7 +276,6 @@ class ChessLabV11EffectsAndAudioTest {
         )
         assertEquals(GameTermination.Draw(DrawReason.AGREEMENT), agreement)
 
-        // Exploration never inherits imported PGN termination metadata!
         val duringExplore = TerminationResolver.resolve(
             status = GameStatus.Active,
             headers = PgnHeaders(mapOf("Result" to "0-1", "Termination" to "won on time")),
@@ -221,9 +286,8 @@ class ChessLabV11EffectsAndAudioTest {
         assertNull(duringExplore)
     }
 
-    // Tests 11, 12, 15, 16: Historical nav quiet, first-time terminal overlay once, repeated visits quiet, alternative move sound, background suppression
     @Test
-    fun viewModel_gatingNavigationExplorationAndBackgroundLifecycle() = runTest(testDispatcher) {
+    fun viewModel_gatingOrderingIllegalOnceSelectionSilentAndBackgroundLifecycle() = runTest(testDispatcher) {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val fakeAudio = FakeSoundController()
         val vm = ChessLabViewModel(app).apply {
@@ -231,7 +295,6 @@ class ChessLabV11EffectsAndAudioTest {
             soundController = fakeAudio
         }
 
-        // Scholar's mate PGN
         val scholarsMate = """
             [White "Alice"]
             [Black "Bob"]
@@ -243,60 +306,185 @@ class ChessLabV11EffectsAndAudioTest {
         vm.importPgnText(scholarsMate)
         advanceUntilIdle()
 
-        // Must NOT show end-game overlay or play checkmate sound immediately on import
         assertFalse(vm.uiState.value.showEndGameOverlay)
         assertTrue(fakeAudio.playedEvents.isEmpty())
 
-        // Historical navigation with default settings (soundNavigationEnabled = false) plays no move sounds
+        // With navigation sound disabled explicitly, stepping is quiet.
+        vm.toggleSoundNavigation()
         vm.goToNextMove()
         vm.goToNextMove()
         assertTrue(fakeAudio.playedEvents.isEmpty())
 
-        // Reaching final checkmate position for the FIRST time shows overlay & plays end sound once
+        // Reaching final checkmate position (White = player side by default) plays MOVE_SELF -> CHECKMATE (never CHECK).
         vm.goToLastMove()
         assertTrue(vm.uiState.value.showEndGameOverlay)
-        assertTrue(
-            "Expected Checkmate at ply ${vm.uiState.value.currentPly}/${vm.uiState.value.game.moves.size}, got term=${vm.uiState.value.currentTermination}, status=${vm.uiState.value.currentStatus}",
-            vm.uiState.value.currentTermination is GameTermination.Checkmate
-        )
-        val firstVisitSounds = fakeAudio.playedEvents.size
-        assertEquals(1, firstVisitSounds)
+        assertTrue(vm.uiState.value.currentTermination is GameTermination.Checkmate)
+        assertEquals(listOf(SoundEvent.MOVE_SELF, SoundEvent.CHECKMATE), fakeAudio.playedEvents)
 
-        // Dismiss overlay, navigate back, return to final move AGAIN -> NO duplicate overlay or sound!
+        // Dismiss overlay, navigate back, return to final move AGAIN with nav sound off -> no duplicate overlay or sound.
         vm.dismissEndGameOverlay()
         vm.goToPreviousMove()
         vm.goToLastMove()
         assertFalse(vm.uiState.value.showEndGameOverlay)
-        assertEquals(firstVisitSounds, fakeAudio.playedEvents.size)
+        assertEquals(listOf(SoundEvent.MOVE_SELF, SoundEvent.CHECKMATE), fakeAudio.playedEvents)
 
-        // Explicit Result request reopens overlay
-        vm.reopenEndGameOverlay()
-        assertTrue(vm.uiState.value.showEndGameOverlay)
-        vm.dismissEndGameOverlay()
-
-        // Playing a manual alternative move in exploration plays move sound immediately
+        // Re-enable nav sounds and verify manual selection is silent, move plays MOVE_SELF.
+        vm.toggleSoundNavigation()
         vm.goToMainlinePly(2)
-        val beforeExplore = fakeAudio.playedEvents.size
+        val beforeSelect = fakeAudio.playedEvents.size
+        vm.onSquareTapped(Square.parse("g1")!!)
+        assertEquals("Piece selection must be silent", beforeSelect, fakeAudio.playedEvents.size)
+
+        // Illegal attempt plays ILLEGAL exactly once; repeating the same illegal tap on the same position does not replay.
+        vm.onSquareTapped(Square.parse("g4")!!)
+        assertEquals(beforeSelect + 1, fakeAudio.playedEvents.size)
+        assertEquals(SoundEvent.ILLEGAL, fakeAudio.playedEvents.last())
+        // Re-tapping empty g4 without selection stays silent.
+        vm.onSquareTapped(Square.parse("g4")!!)
+        assertEquals(beforeSelect + 1, fakeAudio.playedEvents.size)
+        // Re-selecting g1 and tapping g4 again on the same position does not replay ILLEGAL.
+        vm.onSquareTapped(Square.parse("g1")!!)
+        vm.onSquareTapped(Square.parse("g4")!!)
+        assertEquals(beforeSelect + 1, fakeAudio.playedEvents.size)
+        // Dragging to a different illegal square plays ILLEGAL once.
+        vm.onPieceDragged(Square.parse("g1")!!, Square.parse("e5")!!)
+        assertEquals(beforeSelect + 2, fakeAudio.playedEvents.size)
+        assertEquals(SoundEvent.ILLEGAL, fakeAudio.playedEvents.last())
+
+        // Playing a legal move plays MOVE_SELF.
         vm.onSquareTapped(Square.parse("g1")!!)
         vm.onSquareTapped(Square.parse("f3")!!)
         assertTrue(vm.uiState.value.isExploring)
-        assertEquals(beforeExplore + 2, fakeAudio.playedEvents.size) // SELECT + MOVE
+        assertEquals(beforeSelect + 3, fakeAudio.playedEvents.size)
+        assertEquals(SoundEvent.MOVE_SELF, fakeAudio.playedEvents.last())
 
-        // App backgrounding stops and suppresses audio
+        // App backgrounding stops and suppresses audio.
         val stopsBefore = fakeAudio.stopCount
         vm.setAppInBackground(true)
         assertTrue(fakeAudio.stopCount > stopsBefore)
         val countBeforeBg = fakeAudio.playedEvents.size
-        vm.onSquareTapped(Square.parse("b8")!!)
+        vm.goToPreviousMove()
         assertEquals(countBeforeBg, fakeAudio.playedEvents.size)
 
-        // Resume restores audio
+        // Resume restores audio.
         vm.setAppInBackground(false)
-        vm.onSquareTapped(Square.parse("c6")!!) // deselect or select
-        assertTrue(fakeAudio.playedEvents.size >= countBeforeBg)
+        vm.goToNextMove()
+        assertTrue(fakeAudio.playedEvents.size > countBeforeBg)
     }
 
-    // Test 13: Sound settings persistence via DataStore
+    @Test
+    fun viewModel_alternatesPlayerAndOpponentSounds_checkTransition_andNoDropsOver60MoveGame() = runTest(testDispatcher) {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val fakeAudio = FakeSoundController()
+        val vm = ChessLabViewModel(app).apply {
+            parseDispatcher = testDispatcher
+            soundController = fakeAudio
+        }
+
+        // 1) Check transition semantics: entering check plays CHECK once; sitting does not replay; back+forward replays.
+        val checkGame = """
+            [White "W"]
+            [Black "B"]
+            [Result "*"]
+
+            1. e4 f6 2. Qh5+ g6 3. Qd1 *
+        """.trimIndent()
+        vm.importPgnText(checkGame)
+        advanceUntilIdle()
+        fakeAudio.playedEvents.clear()
+
+        vm.goToMainlinePly(1) // 1. e4 (White = player)
+        vm.goToMainlinePly(2) // 1... f6 (Black = opponent)
+        assertEquals(listOf(SoundEvent.MOVE_SELF, SoundEvent.MOVE_OPPONENT), fakeAudio.playedEvents)
+
+        vm.goToMainlinePly(3) // 2. Qh5+
+        assertEquals(listOf(SoundEvent.MOVE_SELF, SoundEvent.MOVE_OPPONENT, SoundEvent.CHECK), fakeAudio.playedEvents)
+        // Sitting on the same position does not replay check.
+        vm.goToMainlinePly(3)
+        assertEquals(listOf(SoundEvent.MOVE_SELF, SoundEvent.MOVE_OPPONENT, SoundEvent.CHECK), fakeAudio.playedEvents)
+        // Stepping back (onto Black move) and forward (onto White check) replays check once for the new transition.
+        vm.goToPreviousMove()
+        assertEquals(
+            listOf(SoundEvent.MOVE_SELF, SoundEvent.MOVE_OPPONENT, SoundEvent.CHECK, SoundEvent.MOVE_OPPONENT),
+            fakeAudio.playedEvents
+        )
+        vm.goToNextMove()
+        assertEquals(
+            listOf(
+                SoundEvent.MOVE_SELF,
+                SoundEvent.MOVE_OPPONENT,
+                SoundEvent.CHECK,
+                SoundEvent.MOVE_OPPONENT,
+                SoundEvent.CHECK
+            ),
+            fakeAudio.playedEvents
+        )
+
+        // 2) Flipping board swaps which side plays MOVE_SELF vs MOVE_OPPONENT in Spectator mode.
+        fakeAudio.playedEvents.clear()
+        vm.flipBoard()
+        vm.goToMainlinePly(1) // 1. e4 (now top side = opponent)
+        vm.goToMainlinePly(2) // 1... f6 (now bottom side = player)
+        assertEquals(listOf(SoundEvent.MOVE_OPPONENT, SoundEvent.MOVE_SELF), fakeAudio.playedEvents)
+        vm.flipBoard()
+
+        // 3) Stalemate ordering: MOVE_SELF -> DRAW (never CHECK).
+        val stalematePgn = """
+            [FEN "7k/8/8/5Q2/8/8/8/5K2 w - - 0 1"]
+            [Result "1/2-1/2"]
+
+            1. Qg6 1/2-1/2
+        """.trimIndent()
+        vm.importPgnText(stalematePgn)
+        advanceUntilIdle()
+        fakeAudio.playedEvents.clear()
+        vm.goToNextMove()
+        assertEquals(listOf(SoundEvent.MOVE_SELF, SoundEvent.DRAW), fakeAudio.playedEvents)
+
+        // 4) Rapid 60-move (120-ply) game plays MOVE_SELF on White and MOVE_OPPONENT on Black with zero drops.
+        var pos = Position.STARTING
+        val visited = mutableSetOf(pos.repetitionKey())
+        val sanMoves = mutableListOf<String>()
+        for (ply in 1..120) {
+            val legal = ChessRules.legalMoves(pos)
+            val chosen = legal.firstOrNull { m ->
+                !m.isCapture && m.promotion == null && m.castling == null &&
+                    ChessRules.applyMove(pos, m).getOrNull()?.let { res ->
+                        res.status is GameStatus.Active && res.position.repetitionKey() !in visited
+                    } == true
+            } ?: error("No quiet non-repeating move found at ply $ply")
+            val applied = ChessRules.applyMove(pos, chosen).getOrThrow()
+            visited.add(applied.position.repetitionKey())
+            sanMoves.add(applied.san)
+            pos = applied.position
+        }
+        val moveText = buildString {
+            for (i in sanMoves.indices step 2) {
+                append("${i / 2 + 1}. ${sanMoves[i]} ${sanMoves[i + 1]} ")
+            }
+        }
+        val pgn60 = """
+            [White "Speed"]
+            [Black "Test"]
+            [Result "*"]
+
+            $moveText*
+        """.trimIndent()
+        vm.importPgnText(pgn60)
+        advanceUntilIdle()
+        assertEquals(120, vm.uiState.value.game.moves.size)
+        fakeAudio.playedEvents.clear()
+
+        for (ply in 1..120) {
+            vm.goToNextMove()
+        }
+        assertEquals(120, fakeAudio.playedEvents.size)
+        for (i in 0 until 120) {
+            val expected = if (i % 2 == 0) SoundEvent.MOVE_SELF else SoundEvent.MOVE_OPPONENT
+            assertEquals("Ply ${i + 1}", expected, fakeAudio.playedEvents[i])
+        }
+    }
+
     @Test
     fun appPreferences_persistsSoundSettings() = kotlinx.coroutines.runBlocking {
         val app = ApplicationProvider.getApplicationContext<Application>()

@@ -53,6 +53,8 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
 
     // Track which terminal positions have already shown their end-game experience in this review session
     private val seenTerminalKeys = mutableSetOf<String>()
+    // Prevent replaying the illegal sound repeatedly for the exact same illegal attempt on the same position
+    private var lastIllegalAttemptKey: String? = null
 
     init {
         viewModelScope.launch {
@@ -388,7 +390,6 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                     legalTargetsForSelected = targets
                 )
             }
-            soundController.play(SoundEvent.SELECT, state.settings, isNavigation = false)
         } else {
             if (selected != null) {
                 _uiState.update {
@@ -398,7 +399,7 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                         illegalMoveFeedbackTick = it.illegalMoveFeedbackTick + 1
                     )
                 }
-                soundController.play(SoundEvent.ILLEGAL, state.settings, isNavigation = false)
+                playIllegalOnce(state.moveAnimKey, selected, square, state.settings)
             } else {
                 clearSelection()
             }
@@ -420,7 +421,7 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                     illegalMoveFeedbackTick = it.illegalMoveFeedbackTick + 1
                 )
             }
-            soundController.play(SoundEvent.ILLEGAL, state.settings, isNavigation = false)
+            playIllegalOnce(state.moveAnimKey, from, to, state.settings)
             return
         }
 
@@ -457,7 +458,7 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
         val currentPos = state.currentPosition
         val move = ChessRules.findLegalMove(currentPos, from, to, promotion) ?: run {
             _uiState.update { it.copy(illegalMoveFeedbackTick = it.illegalMoveFeedbackTick + 1) }
-            soundController.play(SoundEvent.ILLEGAL, state.settings, isNavigation = false)
+            playIllegalOnce(state.moveAnimKey, from, to, state.settings)
             return
         }
 
@@ -546,13 +547,15 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
             )
         }
 
-        val sound = if (termination != null && isFirstTimeTerminal) {
-            SoundEventResolver.forTermination(termination, state.settings.userPerspective)
-                ?: SoundEventResolver.forMove(newMove)
+        lastIllegalAttemptKey = null
+        if (termination != null && isFirstTimeTerminal) {
+            val moveEvent = SoundEventResolver.moveSoundForSide(newMove.side, state.settings)
+            val termEvent = SoundEventResolver.forTermination(termination, state.settings.userPerspective)
+                ?: SoundEventResolver.forMove(newMove, state.settings)
+            soundController.playMoveThenTerminal(moveEvent, termEvent, state.settings, isNavigation = false)
         } else {
-            SoundEventResolver.forMove(newMove)
+            soundController.play(SoundEventResolver.forMove(newMove, state.settings), state.settings, isNavigation = false)
         }
-        soundController.play(sound, state.settings, isNavigation = false)
         persistSession()
     }
 
@@ -653,22 +656,25 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
         }
 
         // Play audio strictly respecting historical navigation vs manual move rules
+        lastIllegalAttemptKey = null
         if (isManualMove && moveAt != null) {
-            val event = if (termination != null && isFirstTimeTerminal) {
-                SoundEventResolver.forTermination(termination, state.settings.userPerspective)
-                    ?: SoundEventResolver.forMove(moveAt)
+            if (termination != null && isFirstTimeTerminal) {
+                val moveEvent = SoundEventResolver.moveSoundForSide(moveAt.side, state.settings)
+                val termEvent = SoundEventResolver.forTermination(termination, state.settings.userPerspective)
+                    ?: SoundEventResolver.forMove(moveAt, state.settings)
+                soundController.playMoveThenTerminal(moveEvent, termEvent, state.settings, isNavigation = false)
             } else {
-                SoundEventResolver.forMove(moveAt)
+                soundController.play(SoundEventResolver.forMove(moveAt, state.settings), state.settings, isNavigation = false)
             }
-            soundController.play(event, state.settings, isNavigation = false)
         } else if (moveAt != null) {
             if (isFirstTimeTerminal && termination != null) {
+                val moveEvent = SoundEventResolver.moveSoundForSide(moveAt.side, state.settings)
                 val termEvent = SoundEventResolver.forTermination(termination, state.settings.userPerspective)
                 if (termEvent != null) {
-                    soundController.play(termEvent, state.settings, isNavigation = false)
+                    soundController.playMoveThenTerminal(moveEvent, termEvent, state.settings, isNavigation = false)
                 }
-            } else if (clamped != state.currentPly) {
-                val navEvent = SoundEventResolver.forMove(moveAt)
+            } else if (clamped != state.currentPly || state.isExploring) {
+                val navEvent = SoundEventResolver.forMove(moveAt, state.settings)
                 soundController.play(navEvent, state.settings, isNavigation = true)
             }
         }
@@ -716,21 +722,24 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
             )
         }
 
+        lastIllegalAttemptKey = null
         if (isManualMove) {
-            val event = if (termination != null && isFirstTimeTerminal) {
-                SoundEventResolver.forTermination(termination, state.settings.userPerspective)
-                    ?: SoundEventResolver.forMove(move)
+            if (termination != null && isFirstTimeTerminal) {
+                val moveEvent = SoundEventResolver.moveSoundForSide(move.side, state.settings)
+                val termEvent = SoundEventResolver.forTermination(termination, state.settings.userPerspective)
+                    ?: SoundEventResolver.forMove(move, state.settings)
+                soundController.playMoveThenTerminal(moveEvent, termEvent, state.settings, isNavigation = false)
             } else {
-                SoundEventResolver.forMove(move)
+                soundController.play(SoundEventResolver.forMove(move, state.settings), state.settings, isNavigation = false)
             }
-            soundController.play(event, state.settings, isNavigation = false)
         } else if (isFirstTimeTerminal && termination != null) {
+            val moveEvent = SoundEventResolver.moveSoundForSide(move.side, state.settings)
             val termEvent = SoundEventResolver.forTermination(termination, state.settings.userPerspective)
             if (termEvent != null) {
-                soundController.play(termEvent, state.settings, isNavigation = false)
+                soundController.playMoveThenTerminal(moveEvent, termEvent, state.settings, isNavigation = false)
             }
         } else {
-            soundController.play(SoundEventResolver.forMove(move), state.settings, isNavigation = true)
+            soundController.play(SoundEventResolver.forMove(move, state.settings), state.settings, isNavigation = true)
         }
         persistSession()
     }
@@ -867,6 +876,18 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                 showMessage("Could not save PGN file: ${result.exceptionOrNull()?.message ?: "Error"}")
             }
         }
+    }
+
+    private fun playIllegalOnce(
+        animKey: Int,
+        from: Square,
+        to: Square,
+        settings: com.example.chesslab.data.UserSettings
+    ) {
+        val attemptKey = "${animKey}_${from.algebraic}_${to.algebraic}"
+        if (lastIllegalAttemptKey == attemptKey) return
+        lastIllegalAttemptKey = attemptKey
+        soundController.play(SoundEvent.ILLEGAL, settings, isNavigation = false)
     }
 
     private fun clearBranchSeenKeys() {

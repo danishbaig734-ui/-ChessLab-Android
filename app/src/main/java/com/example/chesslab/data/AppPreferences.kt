@@ -38,8 +38,8 @@ data class UserSettings(
     val soundCaptureEnabled: Boolean = true,
     val soundCheckMateEnabled: Boolean = true,
     val soundGameEndEnabled: Boolean = true,
-    val soundNavigationEnabled: Boolean = false,
-    val soundVolume: Float = 0.8f
+    val soundNavigationEnabled: Boolean = true,
+    val soundVolume: Float = 1.0f
 )
 
 data class SavedSession(
@@ -130,8 +130,8 @@ class AppPreferences(
             soundCaptureEnabled = prefs[Keys.SOUND_CAPTURE] ?: true,
             soundCheckMateEnabled = prefs[Keys.SOUND_CHECK_MATE] ?: true,
             soundGameEndEnabled = prefs[Keys.SOUND_GAME_END] ?: true,
-            soundNavigationEnabled = prefs[Keys.SOUND_NAVIGATION] ?: false,
-            soundVolume = (prefs[Keys.SOUND_VOLUME] ?: 0.8f).coerceIn(0f, 1f)
+            soundNavigationEnabled = prefs[Keys.SOUND_NAVIGATION] ?: true,
+            soundVolume = (prefs[Keys.SOUND_VOLUME] ?: 1.0f).coerceIn(0f, 1f)
         )
     }
 

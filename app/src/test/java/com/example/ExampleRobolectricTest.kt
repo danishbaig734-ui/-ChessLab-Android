@@ -112,4 +112,39 @@ class ExampleRobolectricTest {
         assertEquals(initialFen, vm.uiState.value.currentPosition.toFen())
         assertTrue(vm.uiState.value.illegalMoveFeedbackTick > initialTick)
     }
+
+    @Test
+    fun pieceDrawables_all12VectorDrawablesExistAndLoadCleanly() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val expected = mapOf(
+            com.example.chesslab.chess.model.PieceColor.WHITE to mapOf(
+                com.example.chesslab.chess.model.PieceType.KING to "piece_white_king",
+                com.example.chesslab.chess.model.PieceType.QUEEN to "piece_white_queen",
+                com.example.chesslab.chess.model.PieceType.ROOK to "piece_white_rook",
+                com.example.chesslab.chess.model.PieceType.BISHOP to "piece_white_bishop",
+                com.example.chesslab.chess.model.PieceType.KNIGHT to "piece_white_knight",
+                com.example.chesslab.chess.model.PieceType.PAWN to "piece_white_pawn"
+            ),
+            com.example.chesslab.chess.model.PieceColor.BLACK to mapOf(
+                com.example.chesslab.chess.model.PieceType.KING to "piece_black_king",
+                com.example.chesslab.chess.model.PieceType.QUEEN to "piece_black_queen",
+                com.example.chesslab.chess.model.PieceType.ROOK to "piece_black_rook",
+                com.example.chesslab.chess.model.PieceType.BISHOP to "piece_black_bishop",
+                com.example.chesslab.chess.model.PieceType.KNIGHT to "piece_black_knight",
+                com.example.chesslab.chess.model.PieceType.PAWN to "piece_black_pawn"
+            )
+        )
+        for ((color, typeMap) in expected) {
+            for ((type, expectedName) in typeMap) {
+                val resId = com.example.chesslab.ui.components.pieceDrawableRes(type, color)
+                assertEquals(expectedName, context.resources.getResourceEntryName(resId))
+                val drawable = androidx.core.content.ContextCompat.getDrawable(context, resId)
+                assertTrue("Expected non-null drawable for $expectedName", drawable != null)
+                assertTrue(
+                    "Expected VectorDrawable for $expectedName, got ${drawable?.javaClass?.simpleName}",
+                    drawable is android.graphics.drawable.VectorDrawable
+                )
+            }
+        }
+    }
 }

@@ -12,19 +12,19 @@ fun Piece.drawableRes(): Int = pieceDrawableRes(type, color)
 @DrawableRes
 fun pieceDrawableRes(type: PieceType, color: PieceColor): Int = when (color) {
     PieceColor.WHITE -> when (type) {
-        PieceType.PAWN -> R.drawable.ic_piece_wp
-        PieceType.KNIGHT -> R.drawable.ic_piece_wn
-        PieceType.BISHOP -> R.drawable.ic_piece_wb
-        PieceType.ROOK -> R.drawable.ic_piece_wr
-        PieceType.QUEEN -> R.drawable.ic_piece_wq
-        PieceType.KING -> R.drawable.ic_piece_wk
+        PieceType.PAWN -> R.drawable.piece_white_pawn
+        PieceType.KNIGHT -> R.drawable.piece_white_knight
+        PieceType.BISHOP -> R.drawable.piece_white_bishop
+        PieceType.ROOK -> R.drawable.piece_white_rook
+        PieceType.QUEEN -> R.drawable.piece_white_queen
+        PieceType.KING -> R.drawable.piece_white_king
     }
     PieceColor.BLACK -> when (type) {
-        PieceType.PAWN -> R.drawable.ic_piece_bp
-        PieceType.KNIGHT -> R.drawable.ic_piece_bn
-        PieceType.BISHOP -> R.drawable.ic_piece_bb
-        PieceType.ROOK -> R.drawable.ic_piece_br
-        PieceType.QUEEN -> R.drawable.ic_piece_bq
-        PieceType.KING -> R.drawable.ic_piece_bk
+        PieceType.PAWN -> R.drawable.piece_black_pawn
+        PieceType.KNIGHT -> R.drawable.piece_black_knight
+        PieceType.BISHOP -> R.drawable.piece_black_bishop
+        PieceType.ROOK -> R.drawable.piece_black_rook
+        PieceType.QUEEN -> R.drawable.piece_black_queen
+        PieceType.KING -> R.drawable.piece_black_king
     }
 }
