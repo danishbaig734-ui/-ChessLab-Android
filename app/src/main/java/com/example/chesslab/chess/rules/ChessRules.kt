@@ -21,7 +21,30 @@ data class AppliedMove(
  */
 object ChessRules {
 
-    fun legalMoves(position: Position): List<Move> = MoveGenerator.generateLegalMoves(position)
+    private const val LEGAL_MOVES_CACHE_SIZE = 128
+    private val legalMovesCacheLock = Any()
+    private val legalMovesCache = object : LinkedHashMap<Position, List<Move>>(LEGAL_MOVES_CACHE_SIZE, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Position, List<Move>>?): Boolean {
+            return size > LEGAL_MOVES_CACHE_SIZE
+        }
+    }
+
+    fun clearCaches() {
+        synchronized(legalMovesCacheLock) {
+            legalMovesCache.clear()
+        }
+    }
+
+    fun legalMoves(position: Position): List<Move> {
+        synchronized(legalMovesCacheLock) {
+            legalMovesCache[position]?.let { return it }
+        }
+        val computed = MoveGenerator.generateLegalMoves(position)
+        synchronized(legalMovesCacheLock) {
+            legalMovesCache[position] = computed
+        }
+        return computed
+    }
 
     fun legalMovesFrom(position: Position, from: Square): List<Move> =
         MoveGenerator.generateLegalMovesFrom(position, from)
@@ -33,7 +56,7 @@ object ChessRules {
         position: Position,
         repetitionCounts: Map<String, Int> = emptyMap()
     ): GameStatus {
-        val legal = MoveGenerator.generateLegalMoves(position)
+        val legal = legalMoves(position)
         val inCheck = MoveGenerator.isInCheck(position, position.sideToMove)
 
         if (legal.isEmpty()) {
@@ -44,13 +67,19 @@ object ChessRules {
             }
         }
 
+        if (position.halfMoveClock >= 150) {
+            return GameStatus.Draw(DrawReason.SEVENTY_FIVE_MOVE_RULE)
+        }
+
         if (position.halfMoveClock >= 100) {
             return GameStatus.Draw(DrawReason.FIFTY_MOVE_RULE)
         }
 
-        val repKey = position.repetitionKey()
-        if ((repetitionCounts[repKey] ?: 0) >= 3) {
-            return GameStatus.Draw(DrawReason.THREEFOLD_REPETITION)
+        if (repetitionCounts.isNotEmpty()) {
+            val repKey = position.repetitionKey()
+            if ((repetitionCounts[repKey] ?: 0) >= 3) {
+                return GameStatus.Draw(DrawReason.THREEFOLD_REPETITION)
+            }
         }
 
         if (isInsufficientMaterial(position)) {
@@ -61,29 +90,41 @@ object ChessRules {
     }
 
     fun isInsufficientMaterial(position: Position): Boolean {
-        val minorWhite = mutableListOf<Pair<PieceType, Square>>()
-        val minorBlack = mutableListOf<Pair<PieceType, Square>>()
+        val squares = position.squares
+        var whiteBishops = 0
+        var whiteKnights = 0
+        var blackBishops = 0
+        var blackKnights = 0
+        var whiteBishopIsLight = false
+        var blackBishopIsLight = false
 
         for (i in 0 until 64) {
-            val piece = position.squares[i] ?: continue
+            val piece = squares[i] ?: continue
             when (piece.type) {
                 PieceType.PAWN, PieceType.ROOK, PieceType.QUEEN -> return false
                 PieceType.KING -> Unit
-                PieceType.BISHOP, PieceType.KNIGHT -> {
-                    val entry = piece.type to Square(i)
-                    if (piece.color == PieceColor.WHITE) minorWhite.add(entry) else minorBlack.add(entry)
+                PieceType.BISHOP -> {
+                    if (piece.color == PieceColor.WHITE) {
+                        whiteBishops++
+                        whiteBishopIsLight = Square.ofIndex(i).isLight
+                    } else {
+                        blackBishops++
+                        blackBishopIsLight = Square.ofIndex(i).isLight
+                    }
+                }
+                PieceType.KNIGHT -> {
+                    if (piece.color == PieceColor.WHITE) whiteKnights++ else blackKnights++
                 }
             }
         }
 
-        // K vs K
-        if (minorWhite.isEmpty() && minorBlack.isEmpty()) return true
-        // K+minor vs K
-        if (minorWhite.size + minorBlack.size == 1) return true
+        val whiteMinors = whiteBishops + whiteKnights
+        val blackMinors = blackBishops + blackKnights
+        // K vs K or K+minor vs K
+        if (whiteMinors + blackMinors <= 1) return true
         // K+B vs K+B on same-colored squares
-        if (minorWhite.size == 1 && minorBlack.size == 1 &&
-            minorWhite[0].first == PieceType.BISHOP && minorBlack[0].first == PieceType.BISHOP &&
-            minorWhite[0].second.isLight == minorBlack[0].second.isLight
+        if (whiteBishops == 1 && blackBishops == 1 && whiteKnights == 0 && blackKnights == 0 &&
+            whiteBishopIsLight == blackBishopIsLight
         ) {
             return true
         }
@@ -115,7 +156,7 @@ object ChessRules {
         move: Move,
         repetitionCounts: Map<String, Int> = emptyMap()
     ): Result<AppliedMove> {
-        val legal = MoveGenerator.generateLegalMoves(position)
+        val legal = legalMoves(position)
         val matched = legal.firstOrNull {
             it.from == move.from && it.to == move.to && it.promotion == move.promotion
         } ?: return Result.failure(
@@ -124,11 +165,16 @@ object ChessRules {
             )
         )
 
-        val san = formatSan(position, matched, legal)
         val nextPos = MoveGenerator.applyMoveUnchecked(position, matched)
-        val nextCounts = repetitionCounts.toMutableMap()
-        val key = nextPos.repetitionKey()
-        nextCounts[key] = (nextCounts[key] ?: 0) + 1
+        val san = formatSan(position, matched, legal, nextPos)
+        val nextCounts = if (repetitionCounts.isEmpty()) {
+            emptyMap()
+        } else {
+            repetitionCounts.toMutableMap().also {
+                val key = nextPos.repetitionKey()
+                it[key] = (it[key] ?: 0) + 1
+            }
+        }
         val status = evaluateStatus(nextPos, nextCounts)
 
         return Result.success(
@@ -144,7 +190,8 @@ object ChessRules {
     fun formatSan(
         position: Position,
         move: Move,
-        allLegalMoves: List<Move> = MoveGenerator.generateLegalMoves(position)
+        allLegalMoves: List<Move> = legalMoves(position),
+        precomputedNextPosition: Position? = null
     ): String {
         val piece = position.pieceAt(move.from)
             ?: throw IllegalStateException("No piece on ${move.from.algebraic}")
@@ -186,10 +233,10 @@ object ChessRules {
             }
         }
 
-        val nextPos = MoveGenerator.applyMoveUnchecked(position, move)
+        val nextPos = precomputedNextPosition ?: MoveGenerator.applyMoveUnchecked(position, move)
         val inCheck = MoveGenerator.isInCheck(nextPos, nextPos.sideToMove)
         val suffix = if (inCheck) {
-            if (MoveGenerator.generateLegalMoves(nextPos).isEmpty()) "#" else "+"
+            if (legalMoves(nextPos).isEmpty()) "#" else "+"
         } else {
             ""
         }
@@ -210,7 +257,7 @@ object ChessRules {
             return Result.failure(IllegalArgumentException("Empty SAN move token '$rawSan'"))
         }
 
-        val legal = MoveGenerator.generateLegalMoves(position)
+        val legal = legalMoves(position)
 
         // Castling
         if (cleaned == "O-O") {

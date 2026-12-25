@@ -46,6 +46,8 @@ fun TurnStatusBar(
     fullMoveNumber: Int,
     status: GameStatus,
     isExploring: Boolean,
+    hasTermination: Boolean = false,
+    onShowResultClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val extras = LocalChessLabExtras.current
@@ -54,7 +56,7 @@ fun TurnStatusBar(
         is GameStatus.Checkmate -> "Checkmate · ${status.winner.displayName} wins" to extras.checkAccent
         is GameStatus.Stalemate -> "Stalemate" to extras.branchAccent
         is GameStatus.Draw -> "Draw · ${status.reason.label}" to extras.branchAccent
-        is GameStatus.Check -> "Check" to extras.checkAccent
+        is GameStatus.Check -> "CHECK" to extras.checkAccent
         GameStatus.Active -> null
     }
 
@@ -99,11 +101,28 @@ fun TurnStatusBar(
             }
         }
 
-        if (statusBadge != null) {
+        if (hasTermination && onShowResultClick != null) {
+            Surface(
+                onClick = onShowResultClick,
+                shape = RoundedCornerShape(6.dp),
+                color = (statusBadge?.second ?: MaterialTheme.colorScheme.primary).copy(alpha = 0.16f),
+                border = BorderStroke(1.dp, (statusBadge?.second ?: MaterialTheme.colorScheme.primary).copy(alpha = 0.45f)),
+                modifier = Modifier.testTag("show_result_overlay_button")
+            ) {
+                Text(
+                    text = statusBadge?.first ?: "View Result",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = statusBadge?.second ?: MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+            }
+        } else if (statusBadge != null) {
             Surface(
                 shape = RoundedCornerShape(6.dp),
                 color = statusBadge.second.copy(alpha = 0.16f),
-                border = BorderStroke(1.dp, statusBadge.second.copy(alpha = 0.45f))
+                border = BorderStroke(1.dp, statusBadge.second.copy(alpha = 0.45f)),
+                modifier = Modifier.testTag("status_badge")
             ) {
                 Text(
                     text = statusBadge.first,

@@ -1,26 +1,36 @@
 package com.example.chesslab.ui.state
 
 import android.app.Application
-import android.content.Context
 import android.net.Uri
+import java.io.File
+import java.io.RandomAccessFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.chesslab.audio.ChessSoundController
+import com.example.chesslab.audio.ChessSoundPlayer
+import com.example.chesslab.audio.SoundEvent
+import com.example.chesslab.audio.SoundEventResolver
 import com.example.chesslab.chess.model.ChessGame
 import com.example.chesslab.chess.model.ExplorationBranch
 import com.example.chesslab.chess.model.GameMove
+import com.example.chesslab.chess.model.GameStatus
 import com.example.chesslab.chess.model.PgnError
 import com.example.chesslab.chess.model.PgnImportResult
 import com.example.chesslab.chess.model.PieceType
 import com.example.chesslab.chess.model.Position
 import com.example.chesslab.chess.model.Square
+import com.example.chesslab.chess.model.TerminationResolver
+import com.example.chesslab.chess.model.UserPerspective
 import com.example.chesslab.chess.pgn.PgnExporter
 import com.example.chesslab.chess.pgn.PgnParser
 import com.example.chesslab.chess.rules.ChessRules
 import com.example.chesslab.data.AppPreferences
 import com.example.chesslab.data.BoardPaletteId
 import com.example.chesslab.data.SavedSession
-import com.example.chesslab.data.UserSettings
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -30,14 +40,19 @@ import kotlinx.coroutines.withContext
 
 class ChessLabViewModel(application: Application) : AndroidViewModel(application) {
 
-    internal var parseDispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.Default
+    internal var parseDispatcher: CoroutineDispatcher = Dispatchers.IO
+    internal var soundController: ChessSoundController = ChessSoundPlayer(application.applicationContext)
 
     private val preferences = AppPreferences(application.applicationContext)
     private val _uiState = MutableStateFlow(ChessLabUiState())
     val uiState: StateFlow<ChessLabUiState> = _uiState.asStateFlow()
 
     private var sessionLoaded = false
+    private var restoreJob: Job? = null
     private var fullSourcePgn: String = ""
+
+    // Track which terminal positions have already shown their end-game experience in this review session
+    private val seenTerminalKeys = mutableSetOf<String>()
 
     init {
         viewModelScope.launch {
@@ -45,19 +60,30 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                 _uiState.update { it.copy(settings = loadedSettings) }
             }
         }
-        viewModelScope.launch {
+        restoreJob = viewModelScope.launch {
             restoreSessionIfAvailable()
         }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        soundController.release()
+    }
+
+    fun setAppInBackground(inBackground: Boolean) {
+        soundController.setAppInBackground(inBackground)
     }
 
     private suspend fun restoreSessionIfAvailable() {
         if (sessionLoaded) return
         sessionLoaded = true
         val saved = runCatching { preferences.loadSession() }.getOrNull() ?: return
+        if (!kotlinx.coroutines.currentCoroutineContext().isActive) return
         if (saved.rawPgn.isNotBlank()) {
-            val result = withContext(Dispatchers.Default) {
+            val result = withContext(parseDispatcher) {
                 PgnParser.parse(saved.rawPgn)
             }
+            if (!kotlinx.coroutines.currentCoroutineContext().isActive) return
             if (result is PgnImportResult.Success && result.games.isNotEmpty()) {
                 fullSourcePgn = saved.rawPgn
                 val index = saved.selectedGameIndex.coerceIn(0, result.games.lastIndex)
@@ -73,13 +99,13 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                     targetPly = saved.currentPly.coerceIn(0, game.moves.size),
                     branch = branch,
                     isExploring = saved.isExploring && branch != null,
-                    branchOffset = branch?.moves?.size ?: 0
+                    branchOffset = branch?.moves?.size ?: 0,
+                    suppressTerminalAutoShow = true
                 )
                 return
             }
         }
 
-        // Restore free exploration on starting board even without an imported game
         if (saved.explorationMovesUci.isNotEmpty()) {
             val emptyGame = ChessGame.empty()
             val branch = rebuildExplorationBranch(emptyGame, 0, saved.explorationMovesUci)
@@ -90,7 +116,8 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                     targetPly = 0,
                     branch = branch,
                     isExploring = true,
-                    branchOffset = branch.moves.size
+                    branchOffset = branch.moves.size,
+                    suppressTerminalAutoShow = true
                 )
             }
         }
@@ -165,6 +192,28 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
         _uiState.update { it.copy(showMultiGameSheet = false) }
     }
 
+    fun dismissEndGameOverlay() {
+        _uiState.update { it.copy(showEndGameOverlay = false) }
+    }
+
+    fun reopenEndGameOverlay() {
+        if (_uiState.value.currentTermination != null) {
+            _uiState.update { it.copy(showEndGameOverlay = true) }
+        }
+    }
+
+    fun restartFromEndGameOverlay() {
+        val state = _uiState.value
+        _uiState.update { it.copy(showEndGameOverlay = false) }
+        if (state.isExploring && state.explorationBranch != null) {
+            clearBranchSeenKeys()
+            resetExplorationBranch()
+        } else {
+            seenTerminalKeys.remove("mainline_${state.game.id}")
+            goToMainlinePly(0, keepBranch = false)
+        }
+    }
+
     fun clearSnackbar() {
         _uiState.update { it.copy(snackbarMessage = null) }
     }
@@ -188,7 +237,12 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
             }
             when (result) {
                 is PgnImportResult.Success -> {
+                    sessionLoaded = true
+                    restoreJob?.cancel()
+                    restoreJob = null
+                    ChessRules.clearCaches()
                     fullSourcePgn = rawText
+                    seenTerminalKeys.clear()
                     val firstGame = result.games.first()
                     applyLoadedGameState(
                         games = result.games,
@@ -199,7 +253,8 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                         branchOffset = 0,
                         closeImport = true,
                         showMultiPicker = result.games.size > 1,
-                        warnings = firstGame.warnings
+                        warnings = firstGame.warnings,
+                        suppressTerminalAutoShow = true
                     )
                     persistSession()
                     val msg = if (result.games.size > 1) {
@@ -222,15 +277,12 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun importPgnFromUri(context: Context, uri: Uri) {
+    fun importPgnFromUri(uri: Uri) {
         _uiState.update { it.copy(isImporting = true, importErrors = emptyList()) }
-        viewModelScope.launch {
-            val textResult = withContext(Dispatchers.IO) {
-                runCatching {
-                    context.contentResolver.openInputStream(uri)?.use { stream ->
-                        stream.bufferedReader(Charsets.UTF_8).readText()
-                    } ?: throw IllegalStateException("Empty file stream")
-                }
+        val appContext = getApplication<Application>().applicationContext
+        viewModelScope.launch(Dispatchers.IO) {
+            val textResult = runCatching {
+                readPgnUriText(appContext, uri)
             }
             textResult.fold(
                 onSuccess = { text ->
@@ -251,9 +303,31 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun readPgnUriText(context: android.content.Context, uri: Uri): String {
+        // Prefer RandomAccessFile.readFully for direct file:// paths; SAF content:// uses buffered byte stream.
+        if (uri.scheme == "file") {
+            val path = uri.path
+            if (!path.isNullOrBlank()) {
+                val file = File(path)
+                if (file.isFile && file.canRead()) {
+                    RandomAccessFile(file, "r").use { raf ->
+                        val bytes = ByteArray(raf.length().toInt())
+                        raf.readFully(bytes)
+                        return String(bytes, Charsets.UTF_8)
+                    }
+                }
+            }
+        }
+        return context.contentResolver.openInputStream(uri)?.use { stream ->
+            String(stream.readBytes(), Charsets.UTF_8)
+        } ?: throw IllegalStateException("Empty file stream")
+    }
+
     fun selectGame(index: Int) {
         val state = _uiState.value
         val game = state.games.getOrNull(index) ?: return
+        seenTerminalKeys.remove("mainline_${game.id}")
+        clearBranchSeenKeys()
         applyLoadedGameState(
             games = state.games,
             selectedIndex = index,
@@ -261,7 +335,8 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
             branch = null,
             isExploring = false,
             branchOffset = 0,
-            warnings = game.warnings
+            warnings = game.warnings,
+            suppressTerminalAutoShow = true
         )
         _uiState.update { it.copy(showMultiGameSheet = false) }
         persistSession()
@@ -274,7 +349,6 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
         val selected = state.selectedSquare
         val piece = state.currentPosition.pieceAt(square)
 
-        // If a piece is already selected and tapped square is a legal destination -> move!
         if (selected != null) {
             val legalMove = state.legalTargetsForSelected[square]
             if (legalMove != null) {
@@ -294,19 +368,16 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                 return
             }
 
-            // Re-tapping same square deselects
             if (selected == square) {
                 clearSelection()
                 return
             }
         }
 
-        // Selecting a piece of the active color shows legal destinations
         if (piece != null && piece.color == state.currentPosition.sideToMove) {
             val movesFrom = ChessRules.legalMovesFrom(state.currentPosition, square)
             val targets = LinkedHashMap<Square, com.example.chesslab.chess.model.Move>()
             for (m in movesFrom) {
-                // Keep first promotion choice in map as marker; dialog asks for exact piece
                 if (!targets.containsKey(m.to)) {
                     targets[m.to] = m
                 }
@@ -317,8 +388,8 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                     legalTargetsForSelected = targets
                 )
             }
+            soundController.play(SoundEvent.SELECT, state.settings, isNavigation = false)
         } else {
-            // If user tapped an opponent piece / empty square while another piece was selected, give subtle illegal feedback
             if (selected != null) {
                 _uiState.update {
                     it.copy(
@@ -327,6 +398,7 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                         illegalMoveFeedbackTick = it.illegalMoveFeedbackTick + 1
                     )
                 }
+                soundController.play(SoundEvent.ILLEGAL, state.settings, isNavigation = false)
             } else {
                 clearSelection()
             }
@@ -348,6 +420,7 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                     illegalMoveFeedbackTick = it.illegalMoveFeedbackTick + 1
                 )
             }
+            soundController.play(SoundEvent.ILLEGAL, state.settings, isNavigation = false)
             return
         }
 
@@ -384,29 +457,29 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
         val currentPos = state.currentPosition
         val move = ChessRules.findLegalMove(currentPos, from, to, promotion) ?: run {
             _uiState.update { it.copy(illegalMoveFeedbackTick = it.illegalMoveFeedbackTick + 1) }
+            soundController.play(SoundEvent.ILLEGAL, state.settings, isNavigation = false)
             return
         }
 
-        // If on mainline and the played move matches the exact next original game move, just advance along mainline!
+        // Playing the exact next original game move advances mainline (with sound because user played it manually!)
         if (!state.isExploring) {
             val nextMainlineMove = state.game.moveAtPly(state.currentPly + 1)
             if (nextMainlineMove != null && nextMainlineMove.move == move) {
-                goToMainlinePly(state.currentPly + 1)
+                goToMainlinePly(state.currentPly + 1, isManualMove = true)
                 return
             }
         }
 
-        // If inside an exploration branch and playing the exact next move in the branch, advance along it!
+        // Playing the exact next branch move advances branch (with sound!)
         val existingBranch = state.explorationBranch
         if (state.isExploring && existingBranch != null) {
             val nextBranchMove = existingBranch.moves.getOrNull(state.branchOffset)
             if (nextBranchMove != null && nextBranchMove.move == move) {
-                goToBranchOffset(state.branchOffset + 1)
+                goToBranchOffset(state.branchOffset + 1, isManualMove = true)
                 return
             }
         }
 
-        // Otherwise create or extend the separate exploration branch without mutating the original game!
         val branchFromPly: Int
         val basePos: Position
         val priorBranchMoves: List<GameMove>
@@ -444,6 +517,19 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
             moves = priorBranchMoves + newMove
         )
 
+        val termination = TerminationResolver.resolve(
+            status = applied.status,
+            headers = state.game.headers,
+            resultToken = state.game.resultToken,
+            isExploration = true,
+            isFinalMainlinePosition = false
+        )
+
+        val terminalKey = if (termination != null) {
+            "branch_${branchFromPly}_${updatedBranch.moves.joinToString("-") { it.move.uci }}"
+        } else null
+        val isFirstTimeTerminal = terminalKey != null && seenTerminalKeys.add(terminalKey)
+
         _uiState.update {
             it.copy(
                 isExploring = true,
@@ -451,11 +537,22 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                 branchOffset = updatedBranch.moves.size,
                 currentPosition = applied.position,
                 currentStatus = applied.status,
+                currentTermination = termination,
+                showEndGameOverlay = isFirstTimeTerminal,
                 lastMove = applied.move,
+                moveAnimKey = it.moveAnimKey + 1,
                 selectedSquare = null,
                 legalTargetsForSelected = emptyMap()
             )
         }
+
+        val sound = if (termination != null && isFirstTimeTerminal) {
+            SoundEventResolver.forTermination(termination, state.settings.userPerspective)
+                ?: SoundEventResolver.forMove(newMove)
+        } else {
+            SoundEventResolver.forMove(newMove)
+        }
+        soundController.play(sound, state.settings, isNavigation = false)
         persistSession()
     }
 
@@ -475,7 +572,6 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
             if (state.branchOffset > 1) {
                 goToBranchOffset(state.branchOffset - 1)
             } else {
-                // Stepping back from the first branch move returns smoothly to the mainline fork position
                 goToMainlinePly(branch.branchFromPly, keepBranch = true)
             }
         } else if (state.currentPly > 0) {
@@ -505,13 +601,40 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun goToMainlinePly(ply: Int, keepBranch: Boolean = true) {
+    fun goToMainlinePly(ply: Int, keepBranch: Boolean = true, isManualMove: Boolean = false) {
         val state = _uiState.value
         val clamped = ply.coerceIn(0, state.game.moves.size)
+        // Skip recomputing when target mainline position is already active and branch state is unchanged.
+        if (!isManualMove &&
+            !state.isExploring &&
+            clamped == state.currentPly &&
+            (keepBranch || state.explorationBranch == null)
+        ) {
+            return
+        }
         val pos = state.game.positionAtPly(clamped)
-        val repCounts = buildRepetitionCounts(state.game.initialPosition, state.game.moves.take(clamped))
-        val status = ChessRules.evaluateStatus(pos, repCounts)
-        val lastMove = state.game.moveAtPly(clamped)?.move
+        val moveAt = state.game.moveAtPly(clamped)
+        val status = moveAt?.statusAfter ?: if (clamped == 0) {
+            ChessRules.evaluateStatus(pos)
+        } else {
+            val repCounts = buildRepetitionCounts(state.game.initialPosition, state.game.moves.take(clamped))
+            ChessRules.evaluateStatus(pos, repCounts)
+        }
+        val isFinalMainline = state.game.moves.isNotEmpty() && clamped == state.game.moves.size
+
+        val termination = TerminationResolver.resolve(
+            status = status,
+            headers = state.game.headers,
+            resultToken = state.game.resultToken,
+            isExploration = false,
+            isFinalMainlinePosition = isFinalMainline
+        )
+
+        val terminalKey = if (termination != null && state.hasImportedGame) {
+            "mainline_${state.game.id}_$clamped"
+        } else null
+        val isFirstTimeTerminal = terminalKey != null && seenTerminalKeys.add(terminalKey)
+
         _uiState.update {
             it.copy(
                 currentPly = clamped,
@@ -520,15 +643,39 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                 branchOffset = 0,
                 currentPosition = pos,
                 currentStatus = status,
-                lastMove = lastMove,
+                currentTermination = termination,
+                showEndGameOverlay = isFirstTimeTerminal,
+                lastMove = moveAt?.move,
+                moveAnimKey = it.moveAnimKey + 1,
                 selectedSquare = null,
                 legalTargetsForSelected = emptyMap()
             )
         }
+
+        // Play audio strictly respecting historical navigation vs manual move rules
+        if (isManualMove && moveAt != null) {
+            val event = if (termination != null && isFirstTimeTerminal) {
+                SoundEventResolver.forTermination(termination, state.settings.userPerspective)
+                    ?: SoundEventResolver.forMove(moveAt)
+            } else {
+                SoundEventResolver.forMove(moveAt)
+            }
+            soundController.play(event, state.settings, isNavigation = false)
+        } else if (moveAt != null) {
+            if (isFirstTimeTerminal && termination != null) {
+                val termEvent = SoundEventResolver.forTermination(termination, state.settings.userPerspective)
+                if (termEvent != null) {
+                    soundController.play(termEvent, state.settings, isNavigation = false)
+                }
+            } else if (clamped != state.currentPly) {
+                val navEvent = SoundEventResolver.forMove(moveAt)
+                soundController.play(navEvent, state.settings, isNavigation = true)
+            }
+        }
         persistSession()
     }
 
-    fun goToBranchOffset(offset: Int) {
+    fun goToBranchOffset(offset: Int, isManualMove: Boolean = false) {
         val state = _uiState.value
         val branch = state.explorationBranch ?: return
         val clamped = offset.coerceIn(0, branch.moves.size)
@@ -536,22 +683,54 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
             goToMainlinePly(branch.branchFromPly, keepBranch = true)
             return
         }
+        if (!isManualMove && state.isExploring && clamped == state.branchOffset) {
+            return
+        }
         val move = branch.moves[clamped - 1]
-        val repCounts = buildRepetitionCounts(
-            state.game.initialPosition,
-            state.game.moves.take(branch.branchFromPly) + branch.moves.take(clamped)
+        val status = move.statusAfter
+        val termination = TerminationResolver.resolve(
+            status = status,
+            headers = state.game.headers,
+            resultToken = state.game.resultToken,
+            isExploration = true,
+            isFinalMainlinePosition = false
         )
-        val status = ChessRules.evaluateStatus(move.resultingPosition, repCounts)
+
+        val terminalKey = if (termination != null) {
+            "branch_${branch.branchFromPly}_${branch.moves.take(clamped).joinToString("-") { it.move.uci }}"
+        } else null
+        val isFirstTimeTerminal = terminalKey != null && seenTerminalKeys.add(terminalKey)
+
         _uiState.update {
             it.copy(
                 isExploring = true,
                 branchOffset = clamped,
                 currentPosition = move.resultingPosition,
                 currentStatus = status,
+                currentTermination = termination,
+                showEndGameOverlay = isFirstTimeTerminal,
                 lastMove = move.move,
+                moveAnimKey = it.moveAnimKey + 1,
                 selectedSquare = null,
                 legalTargetsForSelected = emptyMap()
             )
+        }
+
+        if (isManualMove) {
+            val event = if (termination != null && isFirstTimeTerminal) {
+                SoundEventResolver.forTermination(termination, state.settings.userPerspective)
+                    ?: SoundEventResolver.forMove(move)
+            } else {
+                SoundEventResolver.forMove(move)
+            }
+            soundController.play(event, state.settings, isNavigation = false)
+        } else if (isFirstTimeTerminal && termination != null) {
+            val termEvent = SoundEventResolver.forTermination(termination, state.settings.userPerspective)
+            if (termEvent != null) {
+                soundController.play(termEvent, state.settings, isNavigation = false)
+            }
+        } else {
+            soundController.play(SoundEventResolver.forMove(move), state.settings, isNavigation = true)
         }
         persistSession()
     }
@@ -564,18 +743,24 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
 
     fun resetExplorationBranch() {
         val state = _uiState.value
+        clearBranchSeenKeys()
         val destPly = state.explorationBranch?.branchFromPly ?: state.currentPly
         goToMainlinePly(destPly, keepBranch = false)
         showMessage("Exploration branch cleared")
     }
 
     fun resetBoard() {
-        val state = _uiState.value
+        seenTerminalKeys.clear()
         goToMainlinePly(0, keepBranch = false)
     }
 
     fun clearGame() {
+        sessionLoaded = true
+        restoreJob?.cancel()
+        restoreJob = null
+        ChessRules.clearCaches()
         fullSourcePgn = ""
+        seenTerminalKeys.clear()
         _uiState.update {
             ChessLabUiState(settings = it.settings)
         }
@@ -591,6 +776,7 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
         if (!state.isExploring || branch.moves.isEmpty()) return
         val newMoves = branch.moves.dropLast(1)
         if (newMoves.isEmpty()) {
+            clearBranchSeenKeys()
             goToMainlinePly(branch.branchFromPly, keepBranch = false)
         } else {
             val updated = branch.copy(moves = newMoves)
@@ -601,13 +787,23 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                 state.game.moves.take(updated.branchFromPly) + newMoves.take(offset)
             )
             val status = ChessRules.evaluateStatus(move.resultingPosition, repCounts)
+            val termination = TerminationResolver.resolve(
+                status = status,
+                headers = state.game.headers,
+                resultToken = state.game.resultToken,
+                isExploration = true,
+                isFinalMainlinePosition = false
+            )
             _uiState.update {
                 it.copy(
                     explorationBranch = updated,
                     branchOffset = offset,
                     currentPosition = move.resultingPosition,
                     currentStatus = status,
+                    currentTermination = termination,
+                    showEndGameOverlay = false,
                     lastMove = move.move,
+                    moveAnimKey = it.moveAnimKey + 1,
                     selectedSquare = null,
                     legalTargetsForSelected = emptyMap()
                 )
@@ -616,52 +812,38 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun flipBoard() {
-        _uiState.update { it.copy(settings = it.settings.copy(boardFlipped = !it.settings.boardFlipped)) }
+    // --- Board, theme, sound & display settings ---
+
+    fun flipBoard() = updateSetting { it.copy(boardFlipped = !it.boardFlipped) }
+    fun toggleDarkTheme() = updateSetting { it.copy(darkTheme = !it.darkTheme) }
+    fun setBoardPalette(palette: BoardPaletteId) = updateSetting { it.copy(boardPalette = palette) }
+    fun toggleCoordinates() = updateSetting { it.copy(showCoordinates = !it.showCoordinates) }
+    fun toggleLegalMoves() = updateSetting { it.copy(showLegalMoves = !it.showLegalMoves) }
+    fun toggleGameInfo() = updateSetting { it.copy(showGameInfo = !it.showGameInfo) }
+    fun toggleReducedMotion() = updateSetting { it.copy(reducedMotion = !it.reducedMotion) }
+    fun setUserPerspective(p: UserPerspective) = updateSetting { it.copy(userPerspective = p) }
+
+    fun toggleSoundMaster() = updateSetting { it.copy(soundMasterEnabled = !it.soundMasterEnabled) }
+    fun toggleSoundMove() = updateSetting { it.copy(soundMoveEnabled = !it.soundMoveEnabled) }
+    fun toggleSoundCapture() = updateSetting { it.copy(soundCaptureEnabled = !it.soundCaptureEnabled) }
+    fun toggleSoundCheckMate() = updateSetting { it.copy(soundCheckMateEnabled = !it.soundCheckMateEnabled) }
+    fun toggleSoundGameEnd() = updateSetting { it.copy(soundGameEndEnabled = !it.soundGameEndEnabled) }
+    fun toggleSoundNavigation() = updateSetting { it.copy(soundNavigationEnabled = !it.soundNavigationEnabled) }
+    fun setSoundVolume(volume: Float) = updateSetting { it.copy(soundVolume = volume.coerceIn(0f, 1f)) }
+
+    fun previewSound(event: SoundEvent) {
+        soundController.play(event, _uiState.value.settings, isNavigation = false, forcePreview = true)
+    }
+
+    private fun updateSetting(transform: (com.example.chesslab.data.UserSettings) -> com.example.chesslab.data.UserSettings) {
+        val next = transform(_uiState.value.settings)
+        _uiState.update { it.copy(settings = next) }
         viewModelScope.launch {
-            preferences.updateSettings { it.copy(boardFlipped = _uiState.value.settings.boardFlipped) }
+            preferences.updateSettings { next }
         }
     }
 
-    fun toggleDarkTheme() {
-        _uiState.update { it.copy(settings = it.settings.copy(darkTheme = !it.settings.darkTheme)) }
-        viewModelScope.launch {
-            preferences.updateSettings { it.copy(darkTheme = _uiState.value.settings.darkTheme) }
-        }
-    }
-
-    fun setBoardPalette(palette: BoardPaletteId) {
-        _uiState.update { it.copy(settings = it.settings.copy(boardPalette = palette)) }
-        viewModelScope.launch {
-            preferences.updateSettings { it.copy(boardPalette = palette) }
-        }
-    }
-
-    fun toggleCoordinates() {
-        _uiState.update { it.copy(settings = it.settings.copy(showCoordinates = !it.settings.showCoordinates)) }
-        viewModelScope.launch {
-            preferences.updateSettings { it.copy(showCoordinates = _uiState.value.settings.showCoordinates) }
-        }
-    }
-
-    fun toggleLegalMoves() {
-        _uiState.update { it.copy(settings = it.settings.copy(showLegalMoves = !it.settings.showLegalMoves)) }
-        viewModelScope.launch {
-            preferences.updateSettings { it.copy(showLegalMoves = _uiState.value.settings.showLegalMoves) }
-        }
-    }
-
-    fun toggleGameInfo() {
-        _uiState.update { it.copy(settings = it.settings.copy(showGameInfo = !it.settings.showGameInfo)) }
-        viewModelScope.launch {
-            preferences.updateSettings { it.copy(showGameInfo = _uiState.value.settings.showGameInfo) }
-        }
-    }
-
-    fun buildOriginalPgnExport(): String {
-        val state = _uiState.value
-        return PgnExporter.exportOriginal(state.game)
-    }
+    fun buildOriginalPgnExport(): String = PgnExporter.exportOriginal(_uiState.value.game)
 
     fun buildVariationPgnExport(): String? {
         val state = _uiState.value
@@ -670,15 +852,14 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
         return PgnExporter.exportVariation(state.game, branch)
     }
 
-    fun savePgnToUri(context: Context, uri: Uri, content: String) {
-        viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    context.contentResolver.openOutputStream(uri)?.use { out ->
-                        out.write(content.toByteArray(Charsets.UTF_8))
-                        out.flush()
-                    } ?: throw IllegalStateException("Could not open output file")
-                }
+    fun savePgnToUri(uri: Uri, content: String) {
+        val appContext = getApplication<Application>().applicationContext
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = runCatching {
+                appContext.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(content.toByteArray(Charsets.UTF_8))
+                    out.flush()
+                } ?: throw IllegalStateException("Could not open output file")
             }
             if (result.isSuccess) {
                 showMessage("PGN saved successfully")
@@ -686,6 +867,10 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                 showMessage("Could not save PGN file: ${result.exceptionOrNull()?.message ?: "Error"}")
             }
         }
+    }
+
+    private fun clearBranchSeenKeys() {
+        seenTerminalKeys.removeAll { it.startsWith("branch_") }
     }
 
     private fun clearSelection() {
@@ -703,7 +888,8 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
         branchOffset: Int,
         closeImport: Boolean = false,
         showMultiPicker: Boolean = false,
-        warnings: List<com.example.chesslab.chess.model.PgnWarning> = emptyList()
+        warnings: List<com.example.chesslab.chess.model.PgnWarning> = emptyList(),
+        suppressTerminalAutoShow: Boolean = false
     ) {
         val game = games.getOrElse(selectedIndex) { ChessGame.empty() }
         val effectiveExploring = isExploring && branch != null && branchOffset > 0
@@ -723,6 +909,21 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
         } else {
             game.moveAtPly(targetPly)?.move
         }
+        val isFinalMainline = !effectiveExploring && game.moves.isNotEmpty() && targetPly == game.moves.size
+        val termination = TerminationResolver.resolve(
+            status = status,
+            headers = game.headers,
+            resultToken = game.resultToken,
+            isExploration = effectiveExploring,
+            isFinalMainlinePosition = isFinalMainline
+        )
+        if (suppressTerminalAutoShow && termination != null) {
+            if (effectiveExploring && branch != null) {
+                seenTerminalKeys.add("branch_${branch.branchFromPly}_${branch.moves.take(branchOffset).joinToString("-") { it.move.uci }}")
+            } else {
+                seenTerminalKeys.add("mainline_${game.id}_$targetPly")
+            }
+        }
 
         _uiState.update {
             it.copy(
@@ -735,7 +936,10 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                 branchOffset = branchOffset,
                 currentPosition = pos,
                 currentStatus = status,
+                currentTermination = termination,
+                showEndGameOverlay = false,
                 lastMove = lastMove,
+                moveAnimKey = it.moveAnimKey + 1,
                 selectedSquare = null,
                 legalTargetsForSelected = emptyMap(),
                 pendingPromotion = null,
@@ -770,8 +974,7 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
         moves: List<GameMove>
     ): Map<String, Int> {
         val counts = mutableMapOf<String, Int>()
-        val initKey = initialPosition.repetitionKey()
-        counts[initKey] = 1
+        counts[initialPosition.repetitionKey()] = 1
         for (m in moves) {
             val k = m.resultingPosition.repetitionKey()
             counts[k] = (counts[k] ?: 0) + 1

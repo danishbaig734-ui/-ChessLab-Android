@@ -9,8 +9,10 @@ import com.example.chesslab.chess.model.Square
 
 object FenCodec {
 
+    private val WHITESPACE_REGEX = Regex("\\s+")
+
     fun decode(fen: String): Result<Position> {
-        val parts = fen.trim().split(Regex("\\s+"))
+        val parts = fen.trim().split(WHITESPACE_REGEX)
         if (parts.size < 4) {
             return Result.failure(IllegalArgumentException("FEN must have at least 4 space-separated fields: '$fen'"))
         }

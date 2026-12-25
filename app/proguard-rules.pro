@@ -1,21 +1,22 @@
 # Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# Keep source line numbers for readable release stack traces without revealing file names.
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Preserve DataStore Preferences protobuf messages accessed by generated serializers.
+-keepclassmembers class * extends androidx.datastore.preferences.protobuf.GeneratedMessageLite {
+    <fields>;
+}
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Preserve ChessLab enum entries used for DataStore string persistence (BoardPaletteId, UserPerspective).
+-keepclassmembers enum com.example.chesslab.data.BoardPaletteId {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}
+-keepclassmembers enum com.example.chesslab.chess.model.UserPerspective {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Note: ChessLab's PGN parser, rules engine, and ViewModel use no runtime reflection.
+# Compose, Coroutines, Moshi, and Firebase ship their own consumer ProGuard rules.

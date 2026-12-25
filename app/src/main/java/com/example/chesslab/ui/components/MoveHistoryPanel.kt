@@ -257,6 +257,7 @@ private fun HorizontalMainlineStrip(
     onSelectPly: (Int) -> Unit
 ) {
     val listState = rememberLazyListState()
+    val branchAccent = LocalChessLabExtras.current.branchAccent
 
     LaunchedEffect(activePly) {
         if (activePly in 1..moves.size) {
@@ -299,7 +300,7 @@ private fun HorizontalMainlineStrip(
                     isSelected = isSelected,
                     selectedBg = MaterialTheme.colorScheme.primary,
                     selectedFg = MaterialTheme.colorScheme.onPrimary,
-                    normalFg = if (isForkPoint) LocalChessLabExtras.current.branchAccent else MaterialTheme.colorScheme.onSurface,
+                    normalFg = if (isForkPoint) branchAccent else MaterialTheme.colorScheme.onSurface,
                     tag = "move_ply_${gm.ply}",
                     onClick = { onSelectPly(gm.ply) }
                 )
@@ -317,6 +318,12 @@ private fun VerticalMainlineList(
 ) {
     val rows = remember(moves) { buildMovePairs(moves) }
     val listState = rememberLazyListState()
+    val branchAccent = LocalChessLabExtras.current.branchAccent
+    val altRowBg = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.5f)
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val onPrimaryColor = MaterialTheme.colorScheme.onPrimary
+    val onSurfaceColor = MaterialTheme.colorScheme.onSurface
+    val onSurfaceVariantColor = MaterialTheme.colorScheme.onSurfaceVariant
 
     LaunchedEffect(activePly, rows.size) {
         if (activePly in 1..moves.size) {
@@ -336,16 +343,11 @@ private fun VerticalMainlineList(
             items = rows,
             key = { idx, pair -> "pair_${pair.fullMoveNumber}_$idx" }
         ) { idx, pair ->
-            val bg = if (idx % 2 == 1) {
-                MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.5f)
-            } else {
-                Color.Transparent
-            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(6.dp))
-                    .background(bg)
+                    .background(if (idx % 2 == 1) altRowBg else Color.Transparent)
                     .padding(horizontal = 6.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -353,7 +355,7 @@ private fun VerticalMainlineList(
                     text = "${pair.fullMoveNumber}.",
                     fontFamily = JetBrainsMono,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = onSurfaceVariantColor,
                     modifier = Modifier.width(34.dp)
                 )
                 Box(modifier = Modifier.weight(1f)) {
@@ -362,16 +364,16 @@ private fun VerticalMainlineList(
                         MovePill(
                             label = if (isFork) "${wm.san}*" else wm.san,
                             isSelected = wm.ply == activePly,
-                            selectedBg = MaterialTheme.colorScheme.primary,
-                            selectedFg = MaterialTheme.colorScheme.onPrimary,
-                            normalFg = if (isFork) LocalChessLabExtras.current.branchAccent else MaterialTheme.colorScheme.onSurface,
+                            selectedBg = primaryColor,
+                            selectedFg = onPrimaryColor,
+                            normalFg = if (isFork) branchAccent else onSurfaceColor,
                             tag = "move_ply_${wm.ply}",
                             onClick = { onSelectPly(wm.ply) }
                         )
                     } ?: Text(
                         text = "…",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = onSurfaceVariantColor,
                         modifier = Modifier.padding(horizontal = 8.dp)
                     )
                 }
@@ -381,9 +383,9 @@ private fun VerticalMainlineList(
                         MovePill(
                             label = if (isFork) "${bm.san}*" else bm.san,
                             isSelected = bm.ply == activePly,
-                            selectedBg = MaterialTheme.colorScheme.primary,
-                            selectedFg = MaterialTheme.colorScheme.onPrimary,
-                            normalFg = if (isFork) LocalChessLabExtras.current.branchAccent else MaterialTheme.colorScheme.onSurface,
+                            selectedBg = primaryColor,
+                            selectedFg = onPrimaryColor,
+                            normalFg = if (isFork) branchAccent else onSurfaceColor,
                             tag = "move_ply_${bm.ply}",
                             onClick = { onSelectPly(bm.ply) }
                         )

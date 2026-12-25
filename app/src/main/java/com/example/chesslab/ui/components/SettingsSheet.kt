@@ -5,6 +5,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.AltRoute
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -27,6 +30,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -43,12 +47,16 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.chesslab.audio.SoundEvent
+import com.example.chesslab.chess.model.UserPerspective
 import com.example.chesslab.data.BoardPaletteId
 import com.example.chesslab.data.UserSettings
+import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.LocalChessLabExtras
 import com.example.ui.theme.boardColorsFor
+import kotlin.math.roundToInt
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsSheet(
     settings: UserSettings,
@@ -59,6 +67,16 @@ fun SettingsSheet(
     onToggleCoordinates: () -> Unit,
     onToggleLegalMoves: () -> Unit,
     onToggleGameInfo: () -> Unit,
+    onToggleReducedMotion: () -> Unit,
+    onSelectPerspective: (UserPerspective) -> Unit,
+    onToggleSoundMaster: () -> Unit,
+    onToggleSoundMove: () -> Unit,
+    onToggleSoundCapture: () -> Unit,
+    onToggleSoundCheckMate: () -> Unit,
+    onToggleSoundGameEnd: () -> Unit,
+    onToggleSoundNavigation: () -> Unit,
+    onSoundVolumeChange: (Float) -> Unit,
+    onPreviewSound: (SoundEvent) -> Unit,
     onCopyPgn: () -> Unit,
     onExportOriginal: () -> Unit,
     onExportVariation: () -> Unit,
@@ -102,6 +120,139 @@ fun SettingsSheet(
 
             Spacer(modifier = Modifier.height(10.dp))
 
+            // --- Sound Settings ---
+            SectionHeader("Sounds & Feedback")
+            Spacer(modifier = Modifier.height(4.dp))
+
+            ToggleRow(
+                label = "Master sound",
+                checked = settings.soundMasterEnabled,
+                onToggle = onToggleSoundMaster,
+                tag = "toggle_sound_master"
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Volume",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Slider(
+                    value = settings.soundVolume,
+                    onValueChange = onSoundVolumeChange,
+                    enabled = settings.soundMasterEnabled,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("sound_volume_slider")
+                )
+                Text(
+                    text = "${(settings.soundVolume * 100).roundToInt()}%",
+                    fontFamily = JetBrainsMono,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            ToggleRow(
+                label = "Move sounds",
+                checked = settings.soundMoveEnabled,
+                enabled = settings.soundMasterEnabled,
+                onToggle = onToggleSoundMove,
+                tag = "toggle_sound_move"
+            )
+            ToggleRow(
+                label = "Capture sounds",
+                checked = settings.soundCaptureEnabled,
+                enabled = settings.soundMasterEnabled,
+                onToggle = onToggleSoundCapture,
+                tag = "toggle_sound_capture"
+            )
+            ToggleRow(
+                label = "Check & checkmate sounds",
+                checked = settings.soundCheckMateEnabled,
+                enabled = settings.soundMasterEnabled,
+                onToggle = onToggleSoundCheckMate,
+                tag = "toggle_sound_check_mate"
+            )
+            ToggleRow(
+                label = "Game-end sounds",
+                checked = settings.soundGameEndEnabled,
+                enabled = settings.soundMasterEnabled,
+                onToggle = onToggleSoundGameEnd,
+                tag = "toggle_sound_game_end"
+            )
+            ToggleRow(
+                label = "PGN navigation sounds",
+                checked = settings.soundNavigationEnabled,
+                enabled = settings.soundMasterEnabled,
+                onToggle = onToggleSoundNavigation,
+                tag = "toggle_sound_navigation"
+            )
+
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "Preview sounds",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf(
+                    SoundEvent.MOVE,
+                    SoundEvent.CAPTURE,
+                    SoundEvent.CASTLE,
+                    SoundEvent.PROMOTE,
+                    SoundEvent.CHECK,
+                    SoundEvent.CHECKMATE,
+                    SoundEvent.VICTORY,
+                    SoundEvent.DRAW,
+                    SoundEvent.TIMEOUT,
+                    SoundEvent.ILLEGAL,
+                    SoundEvent.SELECT
+                ).forEach { ev ->
+                    Surface(
+                        onClick = { onPreviewSound(ev) },
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(1.dp, extras.hairlineBorder),
+                        modifier = Modifier.testTag("preview_sound_${ev.name.lowercase()}")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.VolumeUp,
+                                contentDescription = null,
+                                modifier = Modifier.size(13.dp),
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = ev.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+            HorizontalDivider(color = extras.hairlineBorder)
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // --- Appearance ---
             SectionHeader(stringResource(R.string.label_appearance))
             Spacer(modifier = Modifier.height(6.dp))
 
@@ -111,6 +262,51 @@ fun SettingsSheet(
                 onToggle = onToggleDarkTheme,
                 tag = "toggle_dark_mode"
             )
+            ToggleRow(
+                label = "Reduced motion",
+                checked = settings.reducedMotion,
+                onToggle = onToggleReducedMotion,
+                tag = "toggle_reduced_motion"
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = "End-game perspective",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                UserPerspective.entries.forEach { p ->
+                    val selected = settings.userPerspective == p
+                    Surface(
+                        onClick = { onSelectPerspective(p) },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (selected) MaterialTheme.colorScheme.primaryContainer
+                        else MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(
+                            width = if (selected) 1.5.dp else 1.dp,
+                            color = if (selected) MaterialTheme.colorScheme.primary else extras.hairlineBorder
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("perspective_${p.name.lowercase()}")
+                    ) {
+                        Text(
+                            text = p.label,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier
+                                .padding(vertical = 10.dp)
+                                .fillMaxWidth(),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        )
+                    }
+                }
+            }
 
             Spacer(modifier = Modifier.height(10.dp))
             Text(
@@ -242,7 +438,7 @@ fun SettingsSheet(
 
             Spacer(modifier = Modifier.height(14.dp))
             Text(
-                text = stringResource(R.string.label_architecture_note),
+                text = "Version 1.1 · Offline analysis board",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.align(Alignment.CenterHorizontally)
@@ -264,14 +460,15 @@ private fun SectionHeader(title: String) {
 private fun ToggleRow(
     label: String,
     checked: Boolean,
+    enabled: Boolean = true,
     onToggle: () -> Unit,
     tag: String
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onToggle)
-            .padding(vertical = 4.dp)
+            .clickable(enabled = enabled, onClick = onToggle)
+            .padding(vertical = 3.dp)
             .testTag(tag),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
@@ -279,10 +476,12 @@ private fun ToggleRow(
         Text(
             text = label,
             style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurface
+            color = if (enabled) MaterialTheme.colorScheme.onSurface
+            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
         )
         Switch(
             checked = checked,
+            enabled = enabled,
             onCheckedChange = { onToggle() }
         )
     }

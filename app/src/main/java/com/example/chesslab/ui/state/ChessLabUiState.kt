@@ -4,6 +4,7 @@ import com.example.chesslab.chess.model.ChessGame
 import com.example.chesslab.chess.model.ExplorationBranch
 import com.example.chesslab.chess.model.GameMove
 import com.example.chesslab.chess.model.GameStatus
+import com.example.chesslab.chess.model.GameTermination
 import com.example.chesslab.chess.model.Move
 import com.example.chesslab.chess.model.PgnError
 import com.example.chesslab.chess.model.PgnWarning
@@ -28,7 +29,10 @@ data class ChessLabUiState(
     val branchOffset: Int = 0,
     val currentPosition: Position = Position.STARTING,
     val currentStatus: GameStatus = GameStatus.Active,
+    val currentTermination: GameTermination? = null,
+    val showEndGameOverlay: Boolean = false,
     val lastMove: Move? = null,
+    val moveAnimKey: Int = 0,
     val selectedSquare: Square? = null,
     val legalTargetsForSelected: Map<Square, Move> = emptyMap(),
     val pendingPromotion: PendingPromotion? = null,

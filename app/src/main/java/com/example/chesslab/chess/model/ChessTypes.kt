@@ -43,6 +43,7 @@ enum class PieceType(val symbol: Char, val sanChar: String, val displayName: Str
         }
 
         val promotionChoices = listOf(QUEEN, ROOK, BISHOP, KNIGHT)
+        val promotionChoicesArray = arrayOf(QUEEN, ROOK, BISHOP, KNIGHT)
     }
 }
 
@@ -54,10 +55,17 @@ data class Piece(
         get() = if (color == PieceColor.WHITE) type.symbol.uppercaseChar() else type.symbol
 
     companion object {
+        private val WHITE_PIECES = Array(6) { Piece(PieceType.entries[it], PieceColor.WHITE) }
+        private val BLACK_PIECES = Array(6) { Piece(PieceType.entries[it], PieceColor.BLACK) }
+
+        /** Flyweight lookup returning one of the 12 cached Piece singletons. */
+        fun of(type: PieceType, color: PieceColor): Piece =
+            if (color == PieceColor.WHITE) WHITE_PIECES[type.ordinal] else BLACK_PIECES[type.ordinal]
+
         fun fromFenChar(c: Char): Piece? {
             val type = PieceType.fromFenChar(c) ?: return null
             val color = if (c.isUpperCase()) PieceColor.WHITE else PieceColor.BLACK
-            return Piece(type, color)
+            return of(type, color)
         }
     }
 }
@@ -65,6 +73,7 @@ data class Piece(
 /**
  * 0-indexed square coordinate where file 0..7 = a..h and rank 0..7 = 1..8.
  * index = rank * 8 + file (0 = a1, 7 = h1, 56 = a8, 63 = h8).
+ * Backed by precomputed flyweight arrays for algebraic names and boxed coordinates.
  */
 @JvmInline
 value class Square(val index: Int) {
@@ -72,15 +81,25 @@ value class Square(val index: Int) {
     val rank: Int get() = index ushr 3
 
     val algebraic: String
-        get() = "${('a' + file)}${('1' + rank)}"
+        get() = ALGEBRAIC[index]
 
     val isLight: Boolean
-        get() = ((file + rank) and 1) == 1
+        get() = (((index and 7) + (index ushr 3)) and 1) == 1
 
     companion object {
+        val ALGEBRAIC: Array<String> = Array(64) { idx ->
+            val f = 'a' + (idx and 7)
+            val r = '1' + (idx ushr 3)
+            charArrayOf(f, r).concatToString()
+        }
+
+        val ALL: Array<Square> = Array(64) { Square(it) }
+
+        fun ofIndex(index: Int): Square = ALL[index]
+
         fun of(file: Int, rank: Int): Square {
             require(file in 0..7 && rank in 0..7) { "Invalid square ($file, $rank)" }
-            return Square((rank shl 3) or file)
+            return ALL[(rank shl 3) or file]
         }
 
         fun parse(text: String): Square? {
@@ -88,26 +107,26 @@ value class Square(val index: Int) {
             val file = text[0] - 'a'
             val rank = text[1] - '1'
             if (file !in 0..7 || rank !in 0..7) return null
-            return of(file, rank)
+            return ALL[(rank shl 3) or file]
         }
 
-        val A1 = of(0, 0)
-        val B1 = of(1, 0)
-        val C1 = of(2, 0)
-        val D1 = of(3, 0)
-        val E1 = of(4, 0)
-        val F1 = of(5, 0)
-        val G1 = of(6, 0)
-        val H1 = of(7, 0)
+        val A1 = ALL[0]
+        val B1 = ALL[1]
+        val C1 = ALL[2]
+        val D1 = ALL[3]
+        val E1 = ALL[4]
+        val F1 = ALL[5]
+        val G1 = ALL[6]
+        val H1 = ALL[7]
 
-        val A8 = of(0, 7)
-        val B8 = of(1, 7)
-        val C8 = of(2, 7)
-        val D8 = of(3, 7)
-        val E8 = of(4, 7)
-        val F8 = of(5, 7)
-        val G8 = of(6, 7)
-        val H8 = of(7, 7)
+        val A8 = ALL[56]
+        val B8 = ALL[57]
+        val C8 = ALL[58]
+        val D8 = ALL[59]
+        val E8 = ALL[60]
+        val F8 = ALL[61]
+        val G8 = ALL[62]
+        val H8 = ALL[63]
     }
 }
 
@@ -120,36 +139,55 @@ data class CastlingRights(
     val isEmpty: Boolean
         get() = !whiteKingSide && !whiteQueenSide && !blackKingSide && !blackQueenSide
 
-    fun toFen(): String {
-        if (isEmpty) return "-"
-        return buildString {
-            if (whiteKingSide) append('K')
-            if (whiteQueenSide) append('Q')
-            if (blackKingSide) append('k')
-            if (blackQueenSide) append('q')
-        }
-    }
+    val mask: Int
+        get() = (if (whiteKingSide) 1 else 0) or
+            (if (whiteQueenSide) 2 else 0) or
+            (if (blackKingSide) 4 else 0) or
+            (if (blackQueenSide) 8 else 0)
+
+    fun toFen(): String = FEN_STRINGS[mask]
 
     companion object {
-        val NONE = CastlingRights(false, false, false, false)
+        private val CACHE: Array<CastlingRights> = Array(16) { m ->
+            CastlingRights(
+                whiteKingSide = (m and 1) != 0,
+                whiteQueenSide = (m and 2) != 0,
+                blackKingSide = (m and 4) != 0,
+                blackQueenSide = (m and 8) != 0
+            )
+        }
+
+        private val FEN_STRINGS: Array<String> = Array(16) { m ->
+            if (m == 0) "-" else buildString(4) {
+                if ((m and 1) != 0) append('K')
+                if ((m and 2) != 0) append('Q')
+                if ((m and 4) != 0) append('k')
+                if ((m and 8) != 0) append('q')
+            }
+        }
+
+        val NONE: CastlingRights = CACHE[0]
+
+        /** Flyweight lookup returning one of the 16 cached CastlingRights instances. */
+        fun of(wk: Boolean, wq: Boolean, bk: Boolean, bq: Boolean): CastlingRights {
+            val m = (if (wk) 1 else 0) or (if (wq) 2 else 0) or (if (bk) 4 else 0) or (if (bq) 8 else 0)
+            return CACHE[m]
+        }
 
         fun fromFen(text: String): CastlingRights? {
             if (text == "-") return NONE
             if (text.isEmpty()) return null
-            var wk = false
-            var wq = false
-            var bk = false
-            var bq = false
-            for (c in text) {
-                when (c) {
-                    'K' -> wk = true
-                    'Q' -> wq = true
-                    'k' -> bk = true
-                    'q' -> bq = true
+            var m = 0
+            for (i in text.indices) {
+                when (text[i]) {
+                    'K' -> m = m or 1
+                    'Q' -> m = m or 2
+                    'k' -> m = m or 4
+                    'q' -> m = m or 8
                     else -> return null
                 }
             }
-            return CastlingRights(wk, wq, bk, bq)
+            return CACHE[m]
         }
     }
 }
@@ -168,7 +206,7 @@ data class Move(
     val isCapture: Boolean = false
 ) {
     val uci: String
-        get() = buildString {
+        get() = buildString(5) {
             append(from.algebraic)
             append(to.algebraic)
             if (promotion != null) append(promotion.symbol)
@@ -176,9 +214,11 @@ data class Move(
 }
 
 enum class DrawReason(val label: String) {
+    SEVENTY_FIVE_MOVE_RULE("75-move rule"),
     FIFTY_MOVE_RULE("50-move rule"),
     THREEFOLD_REPETITION("Threefold repetition"),
-    INSUFFICIENT_MATERIAL("Insufficient material")
+    INSUFFICIENT_MATERIAL("Insufficient material"),
+    AGREEMENT("Draw by agreement")
 }
 
 sealed interface GameStatus {

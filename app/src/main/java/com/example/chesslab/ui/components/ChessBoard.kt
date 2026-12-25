@@ -1,10 +1,10 @@
 package com.example.chesslab.ui.components
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -13,25 +13,28 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -39,8 +42,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -49,22 +55,34 @@ import com.example.chesslab.chess.model.Move
 import com.example.chesslab.chess.model.Piece
 import com.example.chesslab.chess.model.Position
 import com.example.chesslab.chess.model.Square
+import com.example.ui.theme.BoardColors
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.LocalChessLabExtras
 import kotlin.math.floor
-import kotlin.math.roundToInt
+
+private val BOARD_SHAPE = RoundedCornerShape(10.dp)
+private val SHAKE_TARGETS = floatArrayOf(10f, -9f, 6f, -4f, 0f)
+private val RANK_LABELS = arrayOf("1", "2", "3", "4", "5", "6", "7", "8")
+private val FILE_LABELS = arrayOf("a", "b", "c", "d", "e", "f", "g", "h")
+private val SLIDE_TWEEN = tween<Float>(durationMillis = 190, easing = FastOutSlowInEasing)
+private val CAPTURE_TWEEN = tween<Float>(durationMillis = 360, easing = FastOutSlowInEasing)
+private val SELECTION_TWEEN = tween<Float>(durationMillis = 130)
+private val SHAKE_TWEEN = tween<Float>(durationMillis = 42)
+private val ZERO_SQUARE_OFFSET = Offset.Zero
 
 @Composable
 fun ChessBoard(
     position: Position,
     status: GameStatus,
     lastMove: Move?,
+    moveAnimKey: Int,
     selectedSquare: Square?,
     legalTargets: Map<Square, Move>,
     flipped: Boolean,
     showCoordinates: Boolean,
     showLegalMoves: Boolean,
     isExploring: Boolean,
+    reducedMotion: Boolean,
     illegalMoveTick: Int,
     onSquareTapped: (Square) -> Unit,
     onPieceDragged: (from: Square, to: Square) -> Unit,
@@ -74,265 +92,541 @@ fun ChessBoard(
     val boardColors = extras.boardColors
     val density = LocalDensity.current
 
+    // Keep latest values for derivedStateOf and pointerInput without restarting gesture coroutines.
+    val currentPositionState = rememberUpdatedState(position)
+    val currentStatusState = rememberUpdatedState(status)
+    val currentLastMoveState = rememberUpdatedState(lastMove)
+    val currentOnTap = rememberUpdatedState(onSquareTapped)
+    val currentOnDrag = rememberUpdatedState(onPieceDragged)
+
+    // Illegal move subtle horizontal nudge (read only inside graphicsLayer lambda)
     val shakeOffset = remember { Animatable(0f) }
-    LaunchedEffect(illegalMoveTick) {
-        if (illegalMoveTick > 0) {
+    LaunchedEffect(illegalMoveTick, reducedMotion) {
+        if (illegalMoveTick > 0 && !reducedMotion) {
             shakeOffset.snapTo(0f)
-            for (target in floatArrayOf(10f, -9f, 6f, -4f, 0f)) {
-                shakeOffset.animateTo(target, animationSpec = tween(durationMillis = 42))
+            for (i in SHAKE_TARGETS.indices) {
+                shakeOffset.animateTo(SHAKE_TARGETS[i], animationSpec = SHAKE_TWEEN)
+            }
+        } else {
+            shakeOffset.snapTo(0f)
+        }
+    }
+
+    // Derived state so downstream composables only recompose when these outputs actually change
+    val checkedKingSquare by remember {
+        derivedStateOf {
+            when (val st = currentStatusState.value) {
+                is GameStatus.Check -> currentPositionState.value.findKing(st.sideInCheck)
+                is GameStatus.Checkmate -> currentPositionState.value.findKing(st.winner.opposite)
+                else -> null
             }
         }
     }
+    val isCheckmate by remember {
+        derivedStateOf { currentStatusState.value is GameStatus.Checkmate }
+    }
+    val isLastMoveCapture by remember {
+        derivedStateOf { currentLastMoveState.value?.isCapture == true }
+    }
 
-    val checkedKingSquare = remember(position, status) {
-        when (status) {
-            is GameStatus.Check -> position.findKing(status.sideInCheck)
-            is GameStatus.Checkmate -> position.findKing(status.winner.opposite)
-            else -> null
+    // Smooth piece slide animation from source -> destination (read only inside graphicsLayer lambda)
+    val slideProgress = remember { Animatable(1f) }
+    LaunchedEffect(moveAnimKey, reducedMotion) {
+        if (currentLastMoveState.value != null && !reducedMotion) {
+            slideProgress.snapTo(0f)
+            slideProgress.animateTo(targetValue = 1f, animationSpec = SLIDE_TWEEN)
+        } else {
+            slideProgress.snapTo(1f)
         }
     }
 
-    var draggingFrom by remember { mutableStateOf<Square?>(null) }
-    var draggingPiece by remember { mutableStateOf<Piece?>(null) }
-    var dragFingerPos by remember { mutableStateOf<Offset?>(null) }
+    // Brief capture feedback ring pulse on destination square (read only inside Canvas draw lambda)
+    val capturePulse = remember { Animatable(1f) }
+    LaunchedEffect(moveAnimKey, reducedMotion) {
+        if (isLastMoveCapture && !reducedMotion) {
+            capturePulse.snapTo(0f)
+            capturePulse.animateTo(targetValue = 1f, animationSpec = CAPTURE_TWEEN)
+        } else {
+            capturePulse.snapTo(1f)
+        }
+    }
+
+    // Selection subtle fade-in (read only inside Canvas draw lambda)
+    val selectionAlpha = remember { Animatable(1f) }
+    LaunchedEffect(selectedSquare, reducedMotion) {
+        if (selectedSquare != null && !reducedMotion) {
+            selectionAlpha.snapTo(0.35f)
+            selectionAlpha.animateTo(1f, animationSpec = SELECTION_TWEEN)
+        } else {
+            selectionAlpha.snapTo(1f)
+        }
+    }
+
+    // Drag state: finger offset is read ONLY inside FloatingDraggedPiece graphicsLayer
+    val draggingFromState = remember { mutableStateOf<Square?>(null) }
+    val draggingPieceState = remember { mutableStateOf<Piece?>(null) }
+    val dragFingerPosState = remember { mutableStateOf<Offset?>(null) }
+
+    val borderColor = remember(isCheckmate, isExploring, extras.checkAccent, extras.branchAccent, boardColors.borderColor) {
+        when {
+            isCheckmate -> extras.checkAccent.copy(alpha = 0.85f)
+            isExploring -> extras.branchAccent.copy(alpha = 0.85f)
+            else -> boardColors.borderColor
+        }
+    }
 
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .aspectRatio(1f)
-            .offset { IntOffset(shakeOffset.value.roundToInt(), 0) }
-            .clip(RoundedCornerShape(10.dp))
-            .border(
-                width = 1.5.dp,
-                color = if (isExploring) extras.branchAccent.copy(alpha = 0.85f) else boardColors.borderColor,
-                shape = RoundedCornerShape(10.dp)
-            )
+            .graphicsLayer { translationX = shakeOffset.value }
+            .clip(BOARD_SHAPE)
+            .border(width = 1.5.dp, color = borderColor, shape = BOARD_SHAPE)
             .testTag("chessboard")
     ) {
         val boardSizeDp = maxWidth
         val squareSizeDp = boardSizeDp / 8f
         val squareSizePx = with(density) { squareSizeDp.toPx() }
+        val squareSizePxState = rememberUpdatedState(squareSizePx)
 
-        fun offsetToSquare(offset: Offset): Square? {
-            if (squareSizePx <= 0f) return null
-            val col = floor(offset.x / squareSizePx).toInt()
-            val row = floor(offset.y / squareSizePx).toInt()
-            if (col !in 0..7 || row !in 0..7) return null
-            val file = if (flipped) 7 - col else col
-            val rank = if (flipped) row else 7 - row
-            return Square.of(file, rank)
-        }
+        // Layer 1: Static squares + coordinates drawn once per palette/flip/size change
+        StaticBoardBackground(
+            boardColors = boardColors,
+            flipped = flipped,
+            showCoordinates = showCoordinates,
+            squareSizeDp = squareSizeDp,
+            modifier = Modifier.fillMaxSize()
+        )
 
-        // Layer 1: Board squares, highlights, check glow, and legal target indicators
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val sqW = size.width / 8f
-            val sqH = size.height / 8f
+        // Layer 2: Dynamic overlays (last move, selection pulse, check glow, capture ring, legal dots)
+        BoardHighlightsLayer(
+            position = position,
+            lastMove = lastMove,
+            selectedSquare = selectedSquare,
+            checkedKingSquare = checkedKingSquare,
+            isCheckmate = isCheckmate,
+            isExploring = isExploring,
+            showLegalMoves = showLegalMoves,
+            legalTargets = legalTargets,
+            flipped = flipped,
+            boardColors = boardColors,
+            checkAccent = extras.checkAccent,
+            selectionAlpha = selectionAlpha,
+            capturePulse = capturePulse,
+            modifier = Modifier.fillMaxSize()
+        )
 
-            for (row in 0..7) {
-                for (col in 0..7) {
-                    val file = if (flipped) 7 - col else col
-                    val rank = if (flipped) row else 7 - row
-                    val sq = Square.of(file, rank)
-                    val isLight = sq.isLight
-                    val topLeft = Offset(col * sqW, row * sqH)
-                    val sqSize = Size(sqW, sqH)
-
-                    val isLastMove = lastMove != null && (lastMove.from == sq || lastMove.to == sq)
-                    val isSelected = selectedSquare == sq
-
-                    val baseColor = when {
-                        isLastMove && isExploring -> if (isLight) boardColors.explorationLastMoveLight else boardColors.explorationLastMoveDark
-                        isLastMove -> if (isLight) boardColors.lastMoveLight else boardColors.lastMoveDark
-                        isLight -> boardColors.lightSquare
-                        else -> boardColors.darkSquare
-                    }
-                    drawRect(color = baseColor, topLeft = topLeft, size = sqSize)
-
-                    if (isSelected) {
-                        drawRect(color = boardColors.selectedSquare, topLeft = topLeft, size = sqSize)
-                    }
-
-                    // Check radial glow under king
-                    if (checkedKingSquare == sq) {
-                        val center = Offset(topLeft.x + sqW / 2f, topLeft.y + sqH / 2f)
-                        drawRect(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    extras.checkAccent.copy(alpha = 0.92f),
-                                    extras.checkAccent.copy(alpha = 0.48f),
-                                    Color.Transparent
-                                ),
-                                center = center,
-                                radius = sqW * 0.62f
-                            ),
-                            topLeft = topLeft,
-                            size = sqSize
-                        )
-                    }
-
-                    // Legal move dots / capture rings
-                    if (showLegalMoves) {
-                        val legalMove = legalTargets[sq]
-                        if (legalMove != null) {
-                            val center = Offset(topLeft.x + sqW / 2f, topLeft.y + sqH / 2f)
-                            val targetOccupied = position.pieceAt(sq) != null || legalMove.isEnPassant
-                            if (targetOccupied) {
-                                drawCircle(
-                                    color = boardColors.captureRing,
-                                    radius = sqW * 0.44f,
-                                    center = center,
-                                    style = Stroke(width = sqW * 0.085f)
-                                )
-                            } else {
-                                drawCircle(
-                                    color = boardColors.legalDot,
-                                    radius = sqW * 0.165f,
-                                    center = center
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Layer 2: Coordinate labels inside outer rank/file squares
-        if (showCoordinates) {
-            val coordFontSize = (squareSizeDp.value * 0.21f).coerceIn(7.5f, 11f).sp
-            for (row in 0..7) {
-                val rank = if (flipped) row else 7 - row
-                val firstFile = if (flipped) 7 else 0
-                val sq = Square.of(firstFile, rank)
-                val color = if (sq.isLight) boardColors.coordOnLight else boardColors.coordOnDark
-                Text(
-                    text = "${'1' + rank}",
-                    color = color,
-                    fontFamily = JetBrainsMono,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = coordFontSize,
-                    modifier = Modifier
-                        .offset(x = 2.5.dp, y = squareSizeDp * row + 1.dp)
-                )
-            }
-            for (col in 0..7) {
-                val file = if (flipped) 7 - col else col
-                val bottomRank = if (flipped) 7 else 0
-                val sq = Square.of(file, bottomRank)
-                val color = if (sq.isLight) boardColors.coordOnLight else boardColors.coordOnDark
-                Text(
-                    text = "${'a' + file}",
-                    color = color,
-                    fontFamily = JetBrainsMono,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = coordFontSize,
-                    modifier = Modifier
-                        .offset(
-                            x = squareSizeDp * (col + 1) - (squareSizeDp * 0.28f),
-                            y = squareSizeDp * 8 - (squareSizeDp * 0.30f)
-                        )
-                )
-            }
-        }
-
-        // Layer 3: Interactive accessibility hit layer (tap + drag)
+        // Layer 3: Gesture layer using updated state references so pointerInput never restarts per move
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(flipped, position, selectedSquare) {
+                .pointerInput(flipped) {
                     detectTapGestures { tapOffset ->
-                        val sq = offsetToSquare(tapOffset) ?: return@detectTapGestures
-                        onSquareTapped(sq)
+                        val sqPx = squareSizePxState.value
+                        if (sqPx <= 0f) return@detectTapGestures
+                        val sq = offsetToSquare(tapOffset, sqPx, flipped) ?: return@detectTapGestures
+                        currentOnTap.value(sq)
                     }
                 }
-                .pointerInput(flipped, position) {
+                .pointerInput(flipped) {
                     detectDragGestures(
                         onDragStart = { startOffset ->
-                            val sq = offsetToSquare(startOffset) ?: return@detectDragGestures
-                            val piece = position.pieceAt(sq)
-                            if (piece != null && piece.color == position.sideToMove) {
-                                draggingFrom = sq
-                                draggingPiece = piece
-                                dragFingerPos = startOffset
-                                onSquareTapped(sq)
+                            val sqPx = squareSizePxState.value
+                            if (sqPx <= 0f) return@detectDragGestures
+                            val sq = offsetToSquare(startOffset, sqPx, flipped) ?: return@detectDragGestures
+                            val pos = currentPositionState.value
+                            val piece = pos.pieceAt(sq)
+                            if (piece != null && piece.color == pos.sideToMove) {
+                                draggingFromState.value = sq
+                                draggingPieceState.value = piece
+                                dragFingerPosState.value = startOffset
+                                currentOnTap.value(sq)
                             }
                         },
                         onDrag = { change, _ ->
-                            if (draggingFrom != null) {
+                            if (draggingFromState.value != null) {
                                 change.consume()
-                                dragFingerPos = change.position
+                                dragFingerPosState.value = change.position
                             }
                         },
                         onDragEnd = {
-                            val from = draggingFrom
-                            val endPos = dragFingerPos
-                            draggingFrom = null
-                            draggingPiece = null
-                            dragFingerPos = null
-                            if (from != null && endPos != null) {
-                                val to = offsetToSquare(endPos)
+                            val from = draggingFromState.value
+                            val endPos = dragFingerPosState.value
+                            draggingFromState.value = null
+                            draggingPieceState.value = null
+                            dragFingerPosState.value = null
+                            val sqPx = squareSizePxState.value
+                            if (from != null && endPos != null && sqPx > 0f) {
+                                val to = offsetToSquare(endPos, sqPx, flipped)
                                 if (to != null && to != from) {
-                                    onPieceDragged(from, to)
+                                    currentOnDrag.value(from, to)
                                 }
                             }
                         },
                         onDragCancel = {
-                            draggingFrom = null
-                            draggingPiece = null
-                            dragFingerPos = null
+                            draggingFromState.value = null
+                            draggingPieceState.value = null
+                            dragFingerPosState.value = null
                         }
                     )
                 }
         )
 
-        // Layer 4: Pieces rendered sharply from Staunton VectorDrawables
-        for (i in 0 until 64) {
-            val piece = position.squares[i] ?: continue
-            val sq = Square(i)
-            val isBeingDragged = draggingFrom == sq
-            val col = if (flipped) 7 - sq.file else sq.file
-            val row = if (flipped) sq.rank else 7 - sq.rank
+        // Layer 4: Isolated piece rendering layer (zero animated state reads in composition)
+        PiecesLayer(
+            position = position,
+            lastMove = lastMove,
+            flipped = flipped,
+            squareSizeDp = squareSizeDp,
+            squareSizePx = squareSizePx,
+            slideProgress = slideProgress,
+            draggingFromState = draggingFromState,
+            modifier = Modifier.fillMaxSize()
+        )
 
-            val pieceDesc = "${piece.color.displayName} ${piece.type.displayName} on ${sq.algebraic}"
+        // Layer 5: Floating dragged piece under finger (position updated strictly in graphicsLayer)
+        FloatingDraggedPiece(
+            draggingPieceState = draggingPieceState,
+            dragFingerPosState = dragFingerPosState,
+            squareSizeDp = squareSizeDp
+        )
+    }
+}
 
-            Box(
-                modifier = Modifier
-                    .offset(x = squareSizeDp * col, y = squareSizeDp * row)
-                    .size(squareSizeDp)
-                    .padding(squareSizeDp * 0.055f)
-                    .testTag("piece_${sq.algebraic}")
-                    .semantics { contentDescription = pieceDesc },
-                contentAlignment = Alignment.Center
-            ) {
-                Image(
-                    painter = painterResource(id = piece.drawableRes()),
-                    contentDescription = null,
-                    contentScale = ContentScale.Fit,
-                    alpha = if (isBeingDragged) 0.28f else 1f,
-                    modifier = Modifier.fillMaxSize()
+@Composable
+private fun StaticBoardBackground(
+    boardColors: BoardColors,
+    flipped: Boolean,
+    showCoordinates: Boolean,
+    squareSizeDp: Dp,
+    modifier: Modifier = Modifier
+) {
+    val textMeasurer = rememberTextMeasurer()
+    val coordFontSize = remember(squareSizeDp) {
+        (squareSizeDp.value * 0.21f).coerceIn(7.5f, 11f).sp
+    }
+
+    Box(
+        modifier = modifier.drawWithCache {
+            val sqW = size.width / 8f
+            val sqH = size.height / 8f
+            val lightColor = boardColors.lightSquare
+            val darkColor = boardColors.darkSquare
+            val coordOnLight = boardColors.coordOnLight
+            val coordOnDark = boardColors.coordOnDark
+            val sqSize = Size(sqW, sqH)
+
+            val rankLayouts = if (showCoordinates) {
+                Array(8) { row ->
+                    val rank = if (flipped) row else 7 - row
+                    val firstFile = if (flipped) 7 else 0
+                    val isLight = ((firstFile + rank) and 1) == 1
+                    textMeasurer.measure(
+                        text = RANK_LABELS[rank],
+                        style = TextStyle(
+                            fontFamily = JetBrainsMono,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = coordFontSize,
+                            color = if (isLight) coordOnLight else coordOnDark
+                        )
+                    )
+                }
+            } else null
+
+            val fileLayouts = if (showCoordinates) {
+                Array(8) { col ->
+                    val file = if (flipped) 7 - col else col
+                    val bottomRank = if (flipped) 7 else 0
+                    val isLight = ((file + bottomRank) and 1) == 1
+                    textMeasurer.measure(
+                        text = FILE_LABELS[file],
+                        style = TextStyle(
+                            fontFamily = JetBrainsMono,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = coordFontSize,
+                            color = if (isLight) coordOnLight else coordOnDark
+                        )
+                    )
+                }
+            } else null
+
+            val rankPadX = 2.5.dp.toPx()
+            val rankPadY = 1.dp.toPx()
+            val fileInsetX = sqW * 0.24f
+            val fileInsetY = sqH * 0.28f
+
+            onDrawBehind {
+                for (row in 0..7) {
+                    val rank = if (flipped) row else 7 - row
+                    val topY = row * sqH
+                    for (col in 0..7) {
+                        val file = if (flipped) 7 - col else col
+                        val isLight = ((file + rank) and 1) == 1
+                        drawRect(
+                            color = if (isLight) lightColor else darkColor,
+                            topLeft = Offset(col * sqW, topY),
+                            size = sqSize
+                        )
+                    }
+                }
+                if (rankLayouts != null && fileLayouts != null) {
+                    for (row in 0..7) {
+                        drawText(
+                            textLayoutResult = rankLayouts[row],
+                            topLeft = Offset(rankPadX, row * sqH + rankPadY)
+                        )
+                    }
+                    val fileTopY = size.height - fileInsetY
+                    for (col in 0..7) {
+                        drawText(
+                            textLayoutResult = fileLayouts[col],
+                            topLeft = Offset((col + 1) * sqW - fileInsetX, fileTopY)
+                        )
+                    }
+                }
+            }
+        }
+    )
+}
+
+@Composable
+private fun BoardHighlightsLayer(
+    position: Position,
+    lastMove: Move?,
+    selectedSquare: Square?,
+    checkedKingSquare: Square?,
+    isCheckmate: Boolean,
+    isExploring: Boolean,
+    showLegalMoves: Boolean,
+    legalTargets: Map<Square, Move>,
+    flipped: Boolean,
+    boardColors: BoardColors,
+    checkAccent: Color,
+    selectionAlpha: Animatable<Float, *>,
+    capturePulse: Animatable<Float, *>,
+    modifier: Modifier = Modifier
+) {
+    val checkGradientColors = remember(checkAccent, isCheckmate) {
+        listOf(
+            checkAccent.copy(alpha = if (isCheckmate) 0.96f else 0.88f),
+            checkAccent.copy(alpha = if (isCheckmate) 0.62f else 0.44f),
+            Color.Transparent
+        )
+    }
+
+    Canvas(modifier = modifier) {
+        val sqW = size.width / 8f
+        val sqH = size.height / 8f
+        val sqSize = Size(sqW, sqH)
+
+        // Last move highlight (at most 2 rectangles instead of looping all 64 squares)
+        if (lastMove != null) {
+            drawLastMoveSquare(lastMove.from, flipped, isExploring, boardColors, sqW, sqH, sqSize)
+            drawLastMoveSquare(lastMove.to, flipped, isExploring, boardColors, sqW, sqH, sqSize)
+        }
+
+        // Selected square (reads selectionAlpha strictly in draw phase)
+        if (selectedSquare != null) {
+            val col = if (flipped) 7 - selectedSquare.file else selectedSquare.file
+            val row = if (flipped) selectedSquare.rank else 7 - selectedSquare.rank
+            drawRect(
+                color = boardColors.selectedSquare.copy(
+                    alpha = boardColors.selectedSquare.alpha * selectionAlpha.value
+                ),
+                topLeft = Offset(col * sqW, row * sqH),
+                size = sqSize
+            )
+        }
+
+        // Check / checkmate radial highlight under king
+        if (checkedKingSquare != null) {
+            val col = if (flipped) 7 - checkedKingSquare.file else checkedKingSquare.file
+            val row = if (flipped) checkedKingSquare.rank else 7 - checkedKingSquare.rank
+            val topLeft = Offset(col * sqW, row * sqH)
+            val center = Offset(topLeft.x + sqW / 2f, topLeft.y + sqH / 2f)
+            drawRect(
+                brush = Brush.radialGradient(
+                    colors = checkGradientColors,
+                    center = center,
+                    radius = sqW * (if (isCheckmate) 0.72f else 0.60f)
+                ),
+                topLeft = topLeft,
+                size = sqSize
+            )
+            if (isCheckmate) {
+                drawCircle(
+                    color = checkAccent,
+                    radius = sqW * 0.45f,
+                    center = center,
+                    style = Stroke(width = sqW * 0.065f)
                 )
             }
         }
 
-        // Layer 5: Floating dragged piece under finger
-        val activeDragPiece = draggingPiece
-        val activeFinger = dragFingerPos
-        if (activeDragPiece != null && activeFinger != null) {
-            val dragSize = squareSizeDp * 1.18f
-            val halfPx = with(density) { (dragSize / 2f).toPx() }
-            Image(
-                painter = painterResource(id = activeDragPiece.drawableRes()),
-                contentDescription = null,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier
-                    .zIndex(10f)
-                    .offset {
-                        IntOffset(
-                            (activeFinger.x - halfPx).roundToInt(),
-                            (activeFinger.y - halfPx).roundToInt()
-                        )
-                    }
-                    .size(dragSize)
-            )
+        // Brief capture feedback ring pulse (reads capturePulse strictly in draw phase)
+        if (lastMove != null && lastMove.isCapture) {
+            val p = capturePulse.value
+            if (p < 0.99f) {
+                val col = if (flipped) 7 - lastMove.to.file else lastMove.to.file
+                val row = if (flipped) lastMove.to.rank else 7 - lastMove.to.rank
+                val center = Offset(col * sqW + sqW / 2f, row * sqH + sqH / 2f)
+                drawCircle(
+                    color = Color.White.copy(alpha = (1f - p) * 0.72f),
+                    radius = sqW * (0.26f + p * 0.28f),
+                    center = center,
+                    style = Stroke(width = sqW * (0.09f * (1f - p * 0.6f)))
+                )
+            }
+        }
+
+        // Legal move indicators (iterate only over legalTargets instead of scanning all 64 squares)
+        if (showLegalMoves && legalTargets.isNotEmpty()) {
+            val dotRadius = sqW * 0.165f
+            val ringRadius = sqW * 0.44f
+            val ringStroke = Stroke(width = sqW * 0.085f)
+            for ((sq, legalMove) in legalTargets) {
+                val col = if (flipped) 7 - sq.file else sq.file
+                val row = if (flipped) sq.rank else 7 - sq.rank
+                val center = Offset(col * sqW + sqW / 2f, row * sqH + sqH / 2f)
+                val targetOccupied = position.pieceAt(sq) != null || legalMove.isEnPassant
+                if (targetOccupied) {
+                    drawCircle(
+                        color = boardColors.captureRing,
+                        radius = ringRadius,
+                        center = center,
+                        style = ringStroke
+                    )
+                } else {
+                    drawCircle(
+                        color = boardColors.legalDot,
+                        radius = dotRadius,
+                        center = center
+                    )
+                }
+            }
         }
     }
+}
+
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawLastMoveSquare(
+    sq: Square,
+    flipped: Boolean,
+    isExploring: Boolean,
+    boardColors: BoardColors,
+    sqW: Float,
+    sqH: Float,
+    sqSize: Size
+) {
+    val col = if (flipped) 7 - sq.file else sq.file
+    val row = if (flipped) sq.rank else 7 - sq.rank
+    val isLight = sq.isLight
+    val color = if (isExploring) {
+        if (isLight) boardColors.explorationLastMoveLight else boardColors.explorationLastMoveDark
+    } else {
+        if (isLight) boardColors.lastMoveLight else boardColors.lastMoveDark
+    }
+    drawRect(color = color, topLeft = Offset(col * sqW, row * sqH), size = sqSize)
+}
+
+@Composable
+private fun PiecesLayer(
+    position: Position,
+    lastMove: Move?,
+    flipped: Boolean,
+    squareSizeDp: Dp,
+    squareSizePx: Float,
+    slideProgress: Animatable<Float, *>,
+    draggingFromState: State<Square?>,
+    modifier: Modifier = Modifier
+) {
+    val piecePadding = squareSizeDp * 0.055f
+    val squares = position.squares
+
+    Box(modifier = modifier) {
+        for (i in 0 until 64) {
+            val piece = squares[i] ?: continue
+            val sq = Square.ofIndex(i)
+            key(i) {
+                val targetCol = if (flipped) 7 - sq.file else sq.file
+                val targetRow = if (flipped) sq.rank else 7 - sq.rank
+                val baseOffsetX = targetCol * squareSizePx
+                val baseOffsetY = targetRow * squareSizePx
+                val isLastMovedPiece = lastMove != null && lastMove.to == sq
+                val slideStartDelta = if (isLastMovedPiece) {
+                    val fromCol = if (flipped) 7 - lastMove.from.file else lastMove.from.file
+                    val fromRow = if (flipped) lastMove.from.rank else 7 - lastMove.from.rank
+                    Offset(
+                        x = (fromCol - targetCol) * squareSizePx,
+                        y = (fromRow - targetRow) * squareSizePx
+                    )
+                } else {
+                    ZERO_SQUARE_OFFSET
+                }
+                val pieceDesc = remember(piece, sq) {
+                    "${piece.color.displayName} ${piece.type.displayName} on ${sq.algebraic}"
+                }
+
+                Box(
+                    modifier = Modifier
+                        .zIndex(if (isLastMovedPiece) 4f else 1f)
+                        .graphicsLayer {
+                            val inv = if (isLastMovedPiece) 1f - slideProgress.value else 0f
+                            translationX = baseOffsetX + slideStartDelta.x * inv
+                            translationY = baseOffsetY + slideStartDelta.y * inv
+                            alpha = if (draggingFromState.value == sq) 0.28f else 1f
+                        }
+                        .size(squareSizeDp)
+                        .padding(piecePadding)
+                        .testTag("piece_${sq.algebraic}")
+                        .semantics { contentDescription = pieceDesc },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        painter = painterResource(id = piece.drawableRes()),
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FloatingDraggedPiece(
+    draggingPieceState: State<Piece?>,
+    dragFingerPosState: State<Offset?>,
+    squareSizeDp: Dp
+) {
+    val activeDragPiece = draggingPieceState.value ?: return
+    val dragSize = squareSizeDp * 1.18f
+    val halfPx = with(LocalDensity.current) { (dragSize / 2f).toPx() }
+    Image(
+        painter = painterResource(id = activeDragPiece.drawableRes()),
+        contentDescription = null,
+        contentScale = ContentScale.Fit,
+        modifier = Modifier
+            .zIndex(10f)
+            .size(dragSize)
+            .graphicsLayer {
+                val finger = dragFingerPosState.value
+                if (finger == null) {
+                    alpha = 0f
+                } else {
+                    alpha = 1f
+                    translationX = finger.x - halfPx
+                    translationY = finger.y - halfPx
+                }
+            }
+    )
+}
+
+private fun offsetToSquare(offset: Offset, squareSizePx: Float, flipped: Boolean): Square? {
+    val col = floor(offset.x / squareSizePx).toInt()
+    val row = floor(offset.y / squareSizePx).toInt()
+    if (col !in 0..7 || row !in 0..7) return null
+    val file = if (flipped) 7 - col else col
+    val rank = if (flipped) row else 7 - row
+    return Square.of(file, rank)
 }

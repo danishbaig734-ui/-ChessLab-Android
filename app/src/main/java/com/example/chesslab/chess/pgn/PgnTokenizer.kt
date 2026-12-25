@@ -4,6 +4,7 @@ package com.example.chesslab.chess.pgn
  * Splits raw PGN text into one or more individual games and tokenizes headers + movetext.
  * Handles glued header pairs (`][`), glued movetext (`]1.`), glued move numbers (`Kxf72.`),
  * brace comments, semicolon comments, NAGs, and nested variations cleanly.
+ * Uses anchored `matchAt` scans and hoisted regexes/helpers to avoid O(n^2) substring copies.
  */
 object PgnTokenizer {
 
@@ -21,12 +22,19 @@ object PgnTokenizer {
         val rawBlock: String
     )
 
-    private val HEADER_REGEX = Regex("""^\s*\[\s*([A-Za-z0-9_]+)\s+"((?:[^"\\]|\\.)*)"\s*\]""")
+    private val HEADER_REGEX = Regex("""\s*\[\s*([A-Za-z0-9_]+)\s+"((?:[^"\\]|\\.)*)"\s*\]""")
     private val GLUED_MOVE_NUMBER_REGEX = Regex(
         """^((?:O-O-O|O-O|[NBRQK]?[a-h]?[1-8]?x?[a-h][1-8](?:=[QRBN])?)[+#!?]*)(\d+)(\.+)$"""
     )
     private val PURE_MOVE_NUMBER_REGEX = Regex("""^(\d+)(\.+)$""")
+    private val PREFIX_MOVE_NUMBER_REGEX = Regex("""^(\d+)(\.+)(.+)$""")
     private val RESULT_TOKENS = setOf("1-0", "0-1", "1/2-1/2", "*")
+    private val RESULT_SUFFIXES = arrayOf("1/2-1/2", "1-0", "0-1")
+
+    private fun isTokenDelimiter(c: Char): Boolean = when (c) {
+        '{', '}', ';', '(', ')', '$' -> true
+        else -> false
+    }
 
     /**
      * Splits a PGN file containing one or more games into individual [RawGame] blocks.
@@ -44,27 +52,28 @@ object PgnTokenizer {
         val len = text.length
 
         while (idx < len) {
-            // Skip leading whitespace
             while (idx < len && text[idx].isWhitespace()) idx++
             if (idx >= len) break
 
             val gameStart = idx
             val headers = LinkedHashMap<String, String>()
 
-            // Parse consecutive header tags (handles glued `][` too)
+            // Parse consecutive header tags (anchored matchAt avoids copying the rest of the file)
             while (idx < len) {
                 while (idx < len && text[idx].isWhitespace()) idx++
                 if (idx >= len || text[idx] != '[') break
 
-                val slice = text.substring(idx)
-                val match = HEADER_REGEX.find(slice)
+                val match = HEADER_REGEX.matchAt(text, idx)
                 if (match != null) {
                     val key = match.groupValues[1]
-                    val value = match.groupValues[2]
-                        .replace("\\\"", "\"")
-                        .replace("\\\\", "\\")
+                    val rawValue = match.groupValues[2]
+                    val value = if ('\\' in rawValue) {
+                        rawValue.replace("\\\"", "\"").replace("\\\\", "\\")
+                    } else {
+                        rawValue
+                    }
                     headers[key] = value
-                    idx += match.value.length
+                    idx = match.range.last + 1
                 } else {
                     break
                 }
@@ -90,8 +99,7 @@ object PgnTokenizer {
                     c == '(' -> variationDepth++
                     c == ')' -> if (variationDepth > 0) variationDepth--
                     c == '[' && variationDepth == 0 -> {
-                        // Look ahead to confirm this starts a PGN header tag (new game!)
-                        if (HEADER_REGEX.find(text.substring(idx)) != null) {
+                        if (HEADER_REGEX.matchAt(text, idx) != null) {
                             break
                         }
                     }
@@ -115,7 +123,7 @@ object PgnTokenizer {
      * Nested RAV variations `(...)` are parsed and skipped without breaking mainline state.
      */
     fun tokenizeMoveText(moveText: String): Result<List<MoveToken>> {
-        val tokens = mutableListOf<MoveToken>()
+        val tokens = ArrayList<MoveToken>(moveText.length / 4 + 8)
         var i = 0
         val n = moveText.length
         var variationDepth = 0
@@ -168,16 +176,11 @@ object PgnTokenizer {
                 }
                 else -> {
                     val start = i
-                    while (
-                        i < n &&
-                        !moveText[i].isWhitespace() &&
-                        moveText[i] !in charArrayOf('{', '}', ';', '(', ')', '$')
-                    ) {
+                    while (i < n && !moveText[i].isWhitespace() && !isTokenDelimiter(moveText[i])) {
                         i++
                     }
-                    val raw = moveText.substring(start, i)
                     if (variationDepth == 0) {
-                        emitWordTokens(raw, tokens)
+                        emitWordTokens(moveText.substring(start, i), tokens)
                     }
                 }
             }
@@ -190,7 +193,7 @@ object PgnTokenizer {
         return Result.success(tokens)
     }
 
-    private fun emitWordTokens(raw: String, out: MutableList<MoveToken>) {
+    private fun emitWordTokens(raw: String, out: ArrayList<MoveToken>) {
         if (raw.isEmpty() || raw == "..." || raw == ".") return
 
         if (raw in RESULT_TOKENS) {
@@ -210,7 +213,7 @@ object PgnTokenizer {
         }
 
         // Handle glued move number prefix like `1.e4` or `12...Nf6`
-        val prefixMatch = Regex("""^(\d+)(\.+)(.+)$""").matchEntire(raw)
+        val prefixMatch = PREFIX_MOVE_NUMBER_REGEX.matchEntire(raw)
         if (prefixMatch != null) {
             val num = prefixMatch.groupValues[1].toIntOrNull()
             val dots = prefixMatch.groupValues[2]
@@ -223,13 +226,11 @@ object PgnTokenizer {
         }
 
         // Handle glued move number suffix like `Kxf72.` -> `Kxf7` + `MoveNumber(2)`
-        // This happens commonly when Chess.com PGNs are pasted without newlines/spaces.
         val gluedSuffix = GLUED_MOVE_NUMBER_REGEX.matchEntire(raw)
         if (gluedSuffix != null) {
             val sanPart = gluedSuffix.groupValues[1]
             val numPart = gluedSuffix.groupValues[2].toIntOrNull()
             val dotsPart = gluedSuffix.groupValues[3]
-            // Avoid splitting something like `0-1` or pure digits
             if (sanPart.any { it.isLetter() } && numPart != null) {
                 out.add(MoveToken.San(sanPart))
                 out.add(MoveToken.MoveNumber(numPart, isBlackContinuation = dotsPart.length >= 2))
@@ -238,7 +239,8 @@ object PgnTokenizer {
         }
 
         // Handle trailing result glued directly to a SAN move (e.g. `Qxd2+0-1` or `Qh5#1-0`)
-        for (res in listOf("1/2-1/2", "1-0", "0-1")) {
+        for (i in 0 until RESULT_SUFFIXES.size) {
+            val res = RESULT_SUFFIXES[i]
             if (raw.endsWith(res) && raw.length > res.length) {
                 emitWordTokens(raw.removeSuffix(res), out)
                 out.add(MoveToken.Result(res))

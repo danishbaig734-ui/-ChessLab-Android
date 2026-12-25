@@ -46,6 +46,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -59,9 +60,13 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.chesslab.ui.components.ChessBoard
+import com.example.chesslab.ui.components.EndGameOverlay
 import com.example.chesslab.ui.components.GameInfoCard
 import com.example.chesslab.ui.components.ImportPgnSheet
 import com.example.chesslab.ui.components.MoveHistoryPanel
@@ -82,16 +87,32 @@ fun ChessLabScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
-    val extras = LocalChessLabExtras.current
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     var pendingExportContent by remember { mutableStateOf<String?>(null) }
+
+    // Pause and suppress audio whenever app goes to background
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_PAUSE -> viewModel.setAppInBackground(true)
+                Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> viewModel.setAppInBackground(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.setAppInBackground(true)
+        }
+    }
 
     // Zero-permission native Android SAF document picker for .pgn and .txt files
     val openPgnLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            viewModel.importPgnFromUri(context, uri)
+            viewModel.importPgnFromUri(uri)
         }
     }
 
@@ -102,7 +123,7 @@ fun ChessLabScreen(
         val content = pendingExportContent
         pendingExportContent = null
         if (uri != null && content != null) {
-            viewModel.savePgnToUri(context, uri, content)
+            viewModel.savePgnToUri(uri, content)
         }
     }
 
@@ -186,25 +207,42 @@ fun ChessLabScreen(
             )
         }
     ) { innerPadding ->
-        BoxWithConstraints(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .padding(horizontal = 12.dp)
         ) {
-            val isWideLayout = maxWidth >= 680.dp
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 12.dp)
+            ) {
+                val isWideLayout = maxWidth >= 680.dp
 
-            if (isWideLayout) {
-                WideAnalysisLayout(
-                    state = state,
-                    viewModel = viewModel
-                )
-            } else {
-                CompactPhoneLayout(
-                    state = state,
-                    viewModel = viewModel
-                )
+                if (isWideLayout) {
+                    WideAnalysisLayout(
+                        state = state,
+                        viewModel = viewModel
+                    )
+                } else {
+                    CompactPhoneLayout(
+                        state = state,
+                        viewModel = viewModel
+                    )
+                }
             }
+
+            EndGameOverlay(
+                visible = state.showEndGameOverlay,
+                termination = state.currentTermination,
+                whiteName = state.game.headers.white,
+                blackName = state.game.headers.black,
+                perspective = state.settings.userPerspective,
+                reducedMotion = state.settings.reducedMotion,
+                onReviewGame = viewModel::dismissEndGameOverlay,
+                onRestartExploration = viewModel::restartFromEndGameOverlay,
+                onReturnToHistory = viewModel::dismissEndGameOverlay
+            )
         }
     }
 
@@ -255,6 +293,16 @@ fun ChessLabScreen(
             onToggleCoordinates = viewModel::toggleCoordinates,
             onToggleLegalMoves = viewModel::toggleLegalMoves,
             onToggleGameInfo = viewModel::toggleGameInfo,
+            onToggleReducedMotion = viewModel::toggleReducedMotion,
+            onSelectPerspective = viewModel::setUserPerspective,
+            onToggleSoundMaster = viewModel::toggleSoundMaster,
+            onToggleSoundMove = viewModel::toggleSoundMove,
+            onToggleSoundCapture = viewModel::toggleSoundCapture,
+            onToggleSoundCheckMate = viewModel::toggleSoundCheckMate,
+            onToggleSoundGameEnd = viewModel::toggleSoundGameEnd,
+            onToggleSoundNavigation = viewModel::toggleSoundNavigation,
+            onSoundVolumeChange = viewModel::setSoundVolume,
+            onPreviewSound = viewModel::previewSound,
             onCopyPgn = {
                 val pgn = if (state.isExploring && state.hasExplorationBranch) {
                     viewModel.buildVariationPgnExport() ?: viewModel.buildOriginalPgnExport()
@@ -339,6 +387,8 @@ private fun CompactPhoneLayout(
             fullMoveNumber = state.displayedMoveNumber,
             status = state.currentStatus,
             isExploring = state.isExploring,
+            hasTermination = state.currentTermination != null,
+            onShowResultClick = viewModel::reopenEndGameOverlay,
             modifier = Modifier.widthIn(max = 560.dp)
         )
 
@@ -346,12 +396,14 @@ private fun CompactPhoneLayout(
             position = state.currentPosition,
             status = state.currentStatus,
             lastMove = state.lastMove,
+            moveAnimKey = state.moveAnimKey,
             selectedSquare = state.selectedSquare,
             legalTargets = state.legalTargetsForSelected,
             flipped = state.settings.boardFlipped,
             showCoordinates = state.settings.showCoordinates,
             showLegalMoves = state.settings.showLegalMoves,
             isExploring = state.isExploring,
+            reducedMotion = state.settings.reducedMotion,
             illegalMoveTick = state.illegalMoveFeedbackTick,
             onSquareTapped = viewModel::onSquareTapped,
             onPieceDragged = viewModel::onPieceDragged,
@@ -409,12 +461,14 @@ private fun WideAnalysisLayout(
                 position = state.currentPosition,
                 status = state.currentStatus,
                 lastMove = state.lastMove,
+                moveAnimKey = state.moveAnimKey,
                 selectedSquare = state.selectedSquare,
                 legalTargets = state.legalTargetsForSelected,
                 flipped = state.settings.boardFlipped,
                 showCoordinates = state.settings.showCoordinates,
                 showLegalMoves = state.settings.showLegalMoves,
                 isExploring = state.isExploring,
+                reducedMotion = state.settings.reducedMotion,
                 illegalMoveTick = state.illegalMoveFeedbackTick,
                 onSquareTapped = viewModel::onSquareTapped,
                 onPieceDragged = viewModel::onPieceDragged,
@@ -448,7 +502,9 @@ private fun WideAnalysisLayout(
                 sideToMove = state.currentPosition.sideToMove,
                 fullMoveNumber = state.displayedMoveNumber,
                 status = state.currentStatus,
-                isExploring = state.isExploring
+                isExploring = state.isExploring,
+                hasTermination = state.currentTermination != null,
+                onShowResultClick = viewModel::reopenEndGameOverlay
             )
 
             MoveHistoryPanel(
