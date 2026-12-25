@@ -46,8 +46,18 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.material3.Button
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import com.example.R
 import com.example.chesslab.audio.SoundEvent
+import com.example.chesslab.chess.analysis.stockfish.StockfishEngineConfig
+import com.example.chesslab.chess.analysis.stockfish.StockfishState
 import com.example.chesslab.chess.model.UserPerspective
 import com.example.chesslab.data.BoardPaletteId
 import com.example.chesslab.data.UserSettings
@@ -82,6 +92,18 @@ fun SettingsSheet(
     onExportVariation: () -> Unit,
     onResetBoard: () -> Unit,
     onClearGame: () -> Unit,
+    stockfishState: StockfishState = StockfishState.Idle,
+    stockfishConfig: StockfishEngineConfig = StockfishEngineConfig(),
+    stockfishDeviceAbi: String? = null,
+    stockfishCustomUrl: String = "",
+    stockfishAutoAnalyze: Boolean = false,
+    onPrepareStockfish: (forceRedownload: Boolean) -> Unit = {},
+    onSaveStockfishUrl: (String) -> Unit = {},
+    onToggleStockfishAutoAnalyze: () -> Unit = {},
+    onStockfishSkillChange: (Int) -> Unit = {},
+    onStockfishDepthChange: (Int) -> Unit = {},
+    onStockfishMoveTimeChange: (Long?) -> Unit = {},
+    onAnalyzeCurrentMove: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -119,6 +141,26 @@ fun SettingsSheet(
             }
 
             Spacer(modifier = Modifier.height(10.dp))
+
+            // --- Stockfish Engine ---
+            StockfishEngineSection(
+                state = stockfishState,
+                config = stockfishConfig,
+                deviceAbi = stockfishDeviceAbi,
+                customUrl = stockfishCustomUrl,
+                autoAnalyze = stockfishAutoAnalyze,
+                onPrepare = onPrepareStockfish,
+                onSaveUrl = onSaveStockfishUrl,
+                onToggleAutoAnalyze = onToggleStockfishAutoAnalyze,
+                onSkillChange = onStockfishSkillChange,
+                onDepthChange = onStockfishDepthChange,
+                onMoveTimeChange = onStockfishMoveTimeChange,
+                onAnalyzeMove = onAnalyzeCurrentMove
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
+            HorizontalDivider(color = extras.hairlineBorder)
+            Spacer(modifier = Modifier.height(12.dp))
 
             // --- Sound Settings ---
             SectionHeader("Sounds & Feedback")
@@ -216,7 +258,8 @@ fun SettingsSheet(
                     SoundEvent.CHECK,
                     SoundEvent.CHECKMATE,
                     SoundEvent.DRAW,
-                    SoundEvent.ILLEGAL
+                    SoundEvent.ILLEGAL,
+                    SoundEvent.BRILLIANT
                 ).forEach { ev ->
                     Surface(
                         onClick = { onPreviewSound(ev) },
@@ -522,3 +565,188 @@ private fun ActionRow(
         )
     }
 }
+
+@Composable
+private fun StockfishEngineSection(
+    state: StockfishState,
+    config: StockfishEngineConfig,
+    deviceAbi: String?,
+    customUrl: String,
+    autoAnalyze: Boolean,
+    onPrepare: (forceRedownload: Boolean) -> Unit,
+    onSaveUrl: (String) -> Unit,
+    onToggleAutoAnalyze: () -> Unit,
+    onSkillChange: (Int) -> Unit,
+    onDepthChange: (Int) -> Unit,
+    onMoveTimeChange: (Long?) -> Unit,
+    onAnalyzeMove: () -> Unit
+) {
+    var urlDraft by remember(customUrl) { mutableStateOf(customUrl) }
+    val statusText = when (state) {
+        StockfishState.Idle -> "Not downloaded yet (${deviceAbi ?: "unsupported ABI"})"
+        StockfishState.Checking -> "Checking local storage…"
+        is StockfishState.Downloading -> {
+            val pct = state.progress?.let { " ${(it * 100).roundToInt()}%" }.orEmpty()
+            "${state.label}$pct"
+        }
+        is StockfishState.Verifying -> state.label
+        is StockfishState.Ready -> "Ready (${state.assets.abi}, ${state.assets.sizeBytes / 1024} KB)"
+        is StockfishState.Analyzing -> "Analyzing… depth ${state.depth}"
+        is StockfishState.Error -> state.error.message
+    }
+
+    SectionHeader("Stockfish Engine")
+    Spacer(modifier = Modifier.height(4.dp))
+    Text(
+        text = statusText,
+        style = MaterialTheme.typography.bodySmall,
+        color = if (state is StockfishState.Error) MaterialTheme.colorScheme.error
+        else MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.testTag("stockfish_status_text")
+    )
+
+    if (state is StockfishState.Downloading) {
+        Spacer(modifier = Modifier.height(6.dp))
+        val p = state.progress
+        if (p != null) {
+            LinearProgressIndicator(
+                progress = { p },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("stockfish_download_progress")
+            )
+        } else {
+            LinearProgressIndicator(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("stockfish_download_progress")
+            )
+        }
+    }
+
+    Spacer(modifier = Modifier.height(8.dp))
+    OutlinedTextField(
+        value = urlDraft,
+        onValueChange = { urlDraft = it },
+        label = { Text("Binary URL (${deviceAbi ?: "ABI"})") },
+        placeholder = { Text("https://.../stockfish.tar.gz") },
+        singleLine = true,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("stockfish_url_input")
+    )
+    Spacer(modifier = Modifier.height(6.dp))
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        OutlinedButton(
+            onClick = {
+                onSaveUrl(urlDraft)
+                onPrepare(false)
+            },
+            modifier = Modifier
+                .weight(1f)
+                .testTag("stockfish_prepare_button")
+        ) {
+            Text(
+                text = when (state) {
+                    is StockfishState.Ready, is StockfishState.Analyzing -> "Verify Ready"
+                    is StockfishState.Error -> "Retry"
+                    else -> "Prepare Engine"
+                },
+                maxLines = 1
+            )
+        }
+        Button(
+            onClick = onAnalyzeMove,
+            enabled = state is StockfishState.Ready,
+            modifier = Modifier
+                .weight(1f)
+                .testTag("stockfish_analyze_move_button")
+        ) {
+            Text("Analyze Move", maxLines = 1)
+        }
+    }
+
+    ToggleRow(
+        label = "Auto-analyze moves",
+        checked = autoAnalyze,
+        onToggle = onToggleAutoAnalyze,
+        tag = "toggle_stockfish_auto_analyze"
+    )
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text("Skill", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Slider(
+            value = config.clampedSkillLevel.toFloat(),
+            onValueChange = { onSkillChange(it.roundToInt()) },
+            valueRange = 0f..20f,
+            steps = 19,
+            modifier = Modifier
+                .weight(1f)
+                .testTag("stockfish_skill_slider")
+        )
+        Text(
+            text = "${config.clampedSkillLevel}",
+            fontFamily = JetBrainsMono,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text("Depth", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Slider(
+            value = config.clampedDepth.toFloat(),
+            onValueChange = { onDepthChange(it.roundToInt()) },
+            valueRange = 4f..20f,
+            steps = 15,
+            modifier = Modifier
+                .weight(1f)
+                .testTag("stockfish_depth_slider")
+        )
+        Text(
+            text = "${config.clampedDepth}",
+            fontFamily = JetBrainsMono,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+
+    val moveTimeVal = (config.moveTimeMs ?: 0L).toFloat()
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text("Time", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Slider(
+            value = moveTimeVal,
+            onValueChange = { raw ->
+                val ms = raw.roundToInt().toLong()
+                onMoveTimeChange(if (ms < 100L) null else ms)
+            },
+            valueRange = 0f..3000f,
+            steps = 11,
+            modifier = Modifier
+                .weight(1f)
+                .testTag("stockfish_movetime_slider")
+        )
+        Text(
+            text = if (config.moveTimeMs == null) "Off" else "${config.moveTimeMs}ms",
+            fontFamily = JetBrainsMono,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+

@@ -345,6 +345,21 @@ fun ChessLabScreen(
                 viewModel.clearGame()
                 viewModel.closeSettingsSheet()
             },
+            stockfishState = state.stockfishState,
+            stockfishConfig = state.stockfishConfig,
+            stockfishDeviceAbi = state.stockfishDeviceAbi,
+            stockfishCustomUrl = state.stockfishCustomUrl,
+            stockfishAutoAnalyze = state.stockfishAutoAnalyze,
+            onPrepareStockfish = viewModel::ensureEngineReady,
+            onSaveStockfishUrl = viewModel::updateStockfishCustomUrl,
+            onToggleStockfishAutoAnalyze = viewModel::toggleStockfishAutoAnalyze,
+            onStockfishSkillChange = viewModel::setStockfishSkillLevel,
+            onStockfishDepthChange = viewModel::setStockfishDepth,
+            onStockfishMoveTimeChange = viewModel::setStockfishMoveTimeMs,
+            onAnalyzeCurrentMove = {
+                viewModel.analyzeLastMove()
+                viewModel.closeSettingsSheet()
+            },
             onDismiss = viewModel::closeSettingsSheet
         )
     }
@@ -388,6 +403,8 @@ private fun CompactPhoneLayout(
             status = state.currentStatus,
             isExploring = state.isExploring,
             hasTermination = state.currentTermination != null,
+            classification = state.lastMoveClassification,
+            evaluationScore = state.lastEvaluationScore,
             onShowResultClick = viewModel::reopenEndGameOverlay,
             modifier = Modifier.widthIn(max = 560.dp)
         )
@@ -433,6 +450,7 @@ private fun CompactPhoneLayout(
             onUndoExploration = viewModel::undoLastExplorationMove,
             onResetBranch = viewModel::resetExplorationBranch,
             compactHorizontal = true,
+            moveClassifications = state.moveClassifications,
             modifier = Modifier.widthIn(max = 560.dp)
         )
     }
@@ -504,6 +522,8 @@ private fun WideAnalysisLayout(
                 status = state.currentStatus,
                 isExploring = state.isExploring,
                 hasTermination = state.currentTermination != null,
+                classification = state.lastMoveClassification,
+                evaluationScore = state.lastEvaluationScore,
                 onShowResultClick = viewModel::reopenEndGameOverlay
             )
 
@@ -519,6 +539,7 @@ private fun WideAnalysisLayout(
                 onUndoExploration = viewModel::undoLastExplorationMove,
                 onResetBranch = viewModel::resetExplorationBranch,
                 compactHorizontal = false,
+                moveClassifications = state.moveClassifications,
                 modifier = Modifier.weight(1f)
             )
 

@@ -10,6 +10,11 @@ import com.example.chesslab.audio.ChessSoundController
 import com.example.chesslab.audio.ChessSoundPlayer
 import com.example.chesslab.audio.SoundEvent
 import com.example.chesslab.audio.SoundEventResolver
+import com.example.chesslab.chess.analysis.MoveClassification
+import com.example.chesslab.chess.analysis.stockfish.StockfishEngineConfig
+import com.example.chesslab.chess.analysis.stockfish.StockfishEngineManager
+import com.example.chesslab.chess.analysis.stockfish.StockfishState
+import com.example.chesslab.chess.analysis.stockfish.StockfishStorageManager
 import com.example.chesslab.chess.model.ChessGame
 import com.example.chesslab.chess.model.ExplorationBranch
 import com.example.chesslab.chess.model.GameMove
@@ -42,6 +47,9 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
 
     internal var parseDispatcher: CoroutineDispatcher = Dispatchers.IO
     internal var soundController: ChessSoundController = ChessSoundPlayer(application.applicationContext)
+    internal var stockfishManager: StockfishEngineManager = StockfishEngineManager(
+        storageManager = StockfishStorageManager(application.applicationContext)
+    )
 
     private val preferences = AppPreferences(application.applicationContext)
     private val _uiState = MutableStateFlow(ChessLabUiState())
@@ -49,6 +57,8 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
 
     private var sessionLoaded = false
     private var restoreJob: Job? = null
+    private var analysisJob: Job? = null
+    private var stockfishStateJob: Job? = null
     private var fullSourcePgn: String = ""
 
     // Track which terminal positions have already shown their end-game experience in this review session
@@ -57,6 +67,7 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
     private var lastIllegalAttemptKey: String? = null
 
     init {
+        attachStockfishManager(stockfishManager)
         viewModelScope.launch {
             preferences.settingsFlow.collect { loadedSettings ->
                 _uiState.update { it.copy(settings = loadedSettings) }
@@ -67,13 +78,44 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    internal fun attachStockfishManager(manager: StockfishEngineManager) {
+        stockfishManager = manager
+        val deviceAbi = manager.storageManager.resolveDeviceAbi()
+        val initialUrl = deviceAbi?.let { manager.storageManager.getCustomBinaryUrl(it) }.orEmpty()
+        _uiState.update {
+            it.copy(
+                stockfishDeviceAbi = deviceAbi,
+                stockfishCustomUrl = initialUrl,
+                stockfishConfig = manager.engineConfig
+            )
+        }
+        // Local-only startup check: finds existing engine on disk with zero network traffic.
+        manager.checkLocalAvailability()
+        stockfishStateJob?.cancel()
+        stockfishStateJob = viewModelScope.launch {
+            manager.state.collect { sfState ->
+                _uiState.update { it.copy(stockfishState = sfState) }
+            }
+        }
+    }
+
     override fun onCleared() {
         super.onCleared()
+        analysisJob?.cancel()
+        stockfishManager.uciEngine.stop()
+        val manager = stockfishManager
+        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+            manager.quit()
+        }
         soundController.release()
     }
 
     fun setAppInBackground(inBackground: Boolean) {
         soundController.setAppInBackground(inBackground)
+        if (inBackground) {
+            analysisJob?.cancel()
+            stockfishManager.uciEngine.stop()
+        }
     }
 
     private suspend fun restoreSessionIfAvailable() {
@@ -245,6 +287,14 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                     ChessRules.clearCaches()
                     fullSourcePgn = rawText
                     seenTerminalKeys.clear()
+                    analysisJob?.cancel()
+                    _uiState.update {
+                        it.copy(
+                            moveClassifications = emptyMap(),
+                            lastMoveClassification = null,
+                            lastEvaluationScore = null
+                        )
+                    }
                     val firstGame = result.games.first()
                     applyLoadedGameState(
                         games = result.games,
@@ -556,6 +606,9 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
         } else {
             soundController.play(SoundEventResolver.forMove(newMove, state.settings), state.settings, isNavigation = false)
         }
+        if (_uiState.value.stockfishAutoAnalyze) {
+            analyzeLastMove()
+        }
         persistSession()
     }
 
@@ -678,6 +731,16 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                 soundController.play(navEvent, state.settings, isNavigation = true)
             }
         }
+        val cachedClass = if (clamped > 0) _uiState.value.moveClassifications[clamped] else null
+        _uiState.update {
+            it.copy(
+                lastMoveClassification = cachedClass,
+                lastEvaluationScore = if (cachedClass != null) it.lastEvaluationScore else null
+            )
+        }
+        if (_uiState.value.stockfishAutoAnalyze && moveAt != null && cachedClass == null) {
+            analyzeLastMove()
+        }
         persistSession()
     }
 
@@ -767,11 +830,19 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
         sessionLoaded = true
         restoreJob?.cancel()
         restoreJob = null
+        analysisJob?.cancel()
         ChessRules.clearCaches()
         fullSourcePgn = ""
         seenTerminalKeys.clear()
         _uiState.update {
-            ChessLabUiState(settings = it.settings)
+            ChessLabUiState(
+                settings = it.settings,
+                stockfishState = it.stockfishState,
+                stockfishConfig = it.stockfishConfig,
+                stockfishDeviceAbi = it.stockfishDeviceAbi,
+                stockfishCustomUrl = it.stockfishCustomUrl,
+                stockfishAutoAnalyze = it.stockfishAutoAnalyze
+            )
         }
         viewModelScope.launch {
             preferences.clearSession()
@@ -842,6 +913,123 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
 
     fun previewSound(event: SoundEvent) {
         soundController.play(event, _uiState.value.settings, isNavigation = false, forcePreview = true)
+    }
+
+    // --- Stockfish engine controls ---
+
+    fun ensureEngineReady(forceRedownload: Boolean = false) {
+        viewModelScope.launch {
+            val result = stockfishManager.ensureReady(forceRedownload = forceRedownload)
+            result.fold(
+                onSuccess = { assets ->
+                    showMessage("Stockfish ready (${assets.abi})")
+                },
+                onFailure = { ex ->
+                    showMessage(ex.message ?: "Could not prepare Stockfish engine.")
+                }
+            )
+        }
+    }
+
+    fun updateStockfishCustomUrl(url: String) {
+        val abi = _uiState.value.stockfishDeviceAbi ?: stockfishManager.storageManager.resolveDeviceAbi()
+        val trimmed = url.trim()
+        if (abi != null) {
+            stockfishManager.storageManager.saveCustomBinaryUrl(abi, trimmed)
+        }
+        _uiState.update { it.copy(stockfishCustomUrl = trimmed) }
+    }
+
+    fun toggleStockfishAutoAnalyze() {
+        val next = !_uiState.value.stockfishAutoAnalyze
+        _uiState.update { it.copy(stockfishAutoAnalyze = next) }
+        if (next && _uiState.value.lastAppliedMove != null) {
+            analyzeLastMove()
+        }
+    }
+
+    fun setStockfishSkillLevel(level: Int) {
+        updateStockfishConfig { it.copy(skillLevel = level.coerceIn(0, 20)) }
+    }
+
+    fun setStockfishDepth(depth: Int) {
+        updateStockfishConfig { it.copy(depth = depth.coerceIn(4, 20), moveTimeMs = null) }
+    }
+
+    fun setStockfishMoveTimeMs(moveTimeMs: Long?) {
+        updateStockfishConfig { it.copy(moveTimeMs = moveTimeMs?.coerceIn(100L, 5_000L)) }
+    }
+
+    private fun updateStockfishConfig(transform: (StockfishEngineConfig) -> StockfishEngineConfig) {
+        val next = transform(_uiState.value.stockfishConfig)
+        _uiState.update { it.copy(stockfishConfig = next) }
+        viewModelScope.launch {
+            stockfishManager.updateEngineConfig(next)
+        }
+    }
+
+    /**
+     * Evaluates the most recently played move via Stockfish, updating the existing classification
+     * vector drawables and triggering `SoundEvent.BRILLIANT` when a brilliant move is found.
+     */
+    fun analyzeLastMove() {
+        val state = _uiState.value
+        val lastMove = state.lastAppliedMove ?: run {
+            showMessage("Make or select a move first to analyze.")
+            return
+        }
+
+        val posBefore = if (state.isExploring && state.explorationBranch != null) {
+            val prevOffset = (state.branchOffset - 1).coerceAtLeast(0)
+            state.explorationBranch.positionAtOffset(prevOffset)
+        } else {
+            state.game.positionAtPly((state.currentPly - 1).coerceAtLeast(0))
+        }
+        val posAfter = state.currentPosition
+        val legalBeforeCount = ChessRules.legalMoves(posBefore).size
+        val isMainlineMove = !state.isExploring
+        val movePly = lastMove.ply
+        val moveUci = lastMove.move.uci
+        val mover = lastMove.side
+
+        analysisJob?.cancel()
+        analysisJob = viewModelScope.launch {
+            val evalResult = stockfishManager.evaluateMove(
+                positionBefore = posBefore,
+                positionAfter = posAfter,
+                playedMoveUci = moveUci,
+                mover = mover,
+                legalMovesBeforeCount = legalBeforeCount,
+                plyNumber = movePly,
+                isBookHeuristic = movePly <= 12
+            )
+            evalResult.fold(
+                onSuccess = { (classification, scoreAfter) ->
+                    _uiState.update { current ->
+                        val updatedMap = if (isMainlineMove) {
+                            current.moveClassifications + (movePly to classification)
+                        } else {
+                            current.moveClassifications
+                        }
+                        current.copy(
+                            moveClassifications = updatedMap,
+                            lastMoveClassification = classification,
+                            lastEvaluationScore = scoreAfter
+                        )
+                    }
+                    if (classification == MoveClassification.BRILLIANT) {
+                        soundController.play(
+                            SoundEvent.BRILLIANT,
+                            _uiState.value.settings,
+                            isNavigation = false
+                        )
+                    }
+                },
+                onFailure = { ex ->
+                    showMessage(ex.message ?: "Stockfish analysis failed.")
+                }
+            )
+        }
     }
 
     private fun updateSetting(transform: (com.example.chesslab.data.UserSettings) -> com.example.chesslab.data.UserSettings) {

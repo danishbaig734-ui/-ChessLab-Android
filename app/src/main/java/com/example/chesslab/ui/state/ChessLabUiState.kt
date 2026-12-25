@@ -1,5 +1,9 @@
 package com.example.chesslab.ui.state
 
+import com.example.chesslab.chess.analysis.EngineScore
+import com.example.chesslab.chess.analysis.MoveClassification
+import com.example.chesslab.chess.analysis.stockfish.StockfishEngineConfig
+import com.example.chesslab.chess.analysis.stockfish.StockfishState
 import com.example.chesslab.chess.model.ChessGame
 import com.example.chesslab.chess.model.ExplorationBranch
 import com.example.chesslab.chess.model.GameMove
@@ -45,7 +49,15 @@ data class ChessLabUiState(
     val showMultiGameSheet: Boolean = false,
     val importDraftText: String = "",
     val settings: UserSettings = UserSettings(),
-    val snackbarMessage: String? = null
+    val snackbarMessage: String? = null,
+    val stockfishState: StockfishState = StockfishState.Idle,
+    val stockfishConfig: StockfishEngineConfig = StockfishEngineConfig(),
+    val stockfishDeviceAbi: String? = null,
+    val stockfishCustomUrl: String = "",
+    val stockfishAutoAnalyze: Boolean = false,
+    val moveClassifications: Map<Int, MoveClassification> = emptyMap(),
+    val lastMoveClassification: MoveClassification? = null,
+    val lastEvaluationScore: EngineScore? = null
 ) {
     val hasImportedGame: Boolean
         get() = game.rawPgn.isNotBlank() || game.moves.isNotEmpty() || game.isCustomStartPosition

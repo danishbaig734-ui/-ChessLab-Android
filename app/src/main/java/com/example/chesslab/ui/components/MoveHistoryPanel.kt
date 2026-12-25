@@ -43,7 +43,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
 import com.example.R
+import com.example.chesslab.chess.analysis.MoveClassification
 import com.example.chesslab.chess.model.ExplorationBranch
 import com.example.chesslab.chess.model.GameMove
 import com.example.chesslab.chess.model.PieceColor
@@ -69,6 +72,7 @@ fun MoveHistoryPanel(
     onUndoExploration: () -> Unit,
     onResetBranch: () -> Unit,
     compactHorizontal: Boolean,
+    moveClassifications: Map<Int, MoveClassification> = emptyMap(),
     modifier: Modifier = Modifier
 ) {
     val extras = LocalChessLabExtras.current
@@ -116,6 +120,7 @@ fun MoveHistoryPanel(
                     moves = mainlineMoves,
                     activePly = if (isExploring) -1 else currentPly,
                     branchFromPly = explorationBranch?.branchFromPly,
+                    moveClassifications = moveClassifications,
                     onSelectPly = onSelectMainlinePly
                 )
             } else {
@@ -123,6 +128,7 @@ fun MoveHistoryPanel(
                     moves = mainlineMoves,
                     activePly = if (isExploring) -1 else currentPly,
                     branchFromPly = explorationBranch?.branchFromPly,
+                    moveClassifications = moveClassifications,
                     onSelectPly = onSelectMainlinePly
                 )
             }
@@ -254,6 +260,7 @@ private fun HorizontalMainlineStrip(
     moves: List<GameMove>,
     activePly: Int,
     branchFromPly: Int?,
+    moveClassifications: Map<Int, MoveClassification> = emptyMap(),
     onSelectPly: (Int) -> Unit
 ) {
     val listState = rememberLazyListState()
@@ -301,6 +308,7 @@ private fun HorizontalMainlineStrip(
                     selectedBg = MaterialTheme.colorScheme.primary,
                     selectedFg = MaterialTheme.colorScheme.onPrimary,
                     normalFg = if (isForkPoint) branchAccent else MaterialTheme.colorScheme.onSurface,
+                    classification = moveClassifications[gm.ply],
                     tag = "move_ply_${gm.ply}",
                     onClick = { onSelectPly(gm.ply) }
                 )
@@ -314,6 +322,7 @@ private fun VerticalMainlineList(
     moves: List<GameMove>,
     activePly: Int,
     branchFromPly: Int?,
+    moveClassifications: Map<Int, MoveClassification> = emptyMap(),
     onSelectPly: (Int) -> Unit
 ) {
     val rows = remember(moves) { buildMovePairs(moves) }
@@ -367,6 +376,7 @@ private fun VerticalMainlineList(
                             selectedBg = primaryColor,
                             selectedFg = onPrimaryColor,
                             normalFg = if (isFork) branchAccent else onSurfaceColor,
+                            classification = moveClassifications[wm.ply],
                             tag = "move_ply_${wm.ply}",
                             onClick = { onSelectPly(wm.ply) }
                         )
@@ -386,6 +396,7 @@ private fun VerticalMainlineList(
                             selectedBg = primaryColor,
                             selectedFg = onPrimaryColor,
                             normalFg = if (isFork) branchAccent else onSurfaceColor,
+                            classification = moveClassifications[bm.ply],
                             tag = "move_ply_${bm.ply}",
                             onClick = { onSelectPly(bm.ply) }
                         )
@@ -404,6 +415,7 @@ private fun MovePill(
     selectedFg: Color,
     normalFg: Color,
     tag: String,
+    classification: MoveClassification? = null,
     onClick: () -> Unit
 ) {
     Box(
@@ -416,14 +428,26 @@ private fun MovePill(
             .testTag(tag),
         contentAlignment = Alignment.CenterStart
     ) {
-        Text(
-            text = label,
-            fontFamily = JetBrainsMono,
-            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-            style = MaterialTheme.typography.labelMedium,
-            color = if (isSelected) selectedFg else normalFg,
-            maxLines = 1
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(
+                text = label,
+                fontFamily = JetBrainsMono,
+                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (isSelected) selectedFg else normalFg,
+                maxLines = 1
+            )
+            if (classification != null) {
+                Image(
+                    painter = painterResource(classificationDrawableRes(classification)),
+                    contentDescription = classificationLabel(classification),
+                    modifier = Modifier.size(13.dp)
+                )
+            }
+        }
     }
 }
 

@@ -34,7 +34,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
 import com.example.R
+import com.example.chesslab.chess.analysis.EngineScore
+import com.example.chesslab.chess.analysis.MoveClassification
+import com.example.chesslab.chess.analysis.MoveClassifier
 import com.example.chesslab.chess.model.GameStatus
 import com.example.chesslab.chess.model.PieceColor
 import com.example.ui.theme.JetBrainsMono
@@ -47,6 +52,8 @@ fun TurnStatusBar(
     status: GameStatus,
     isExploring: Boolean,
     hasTermination: Boolean = false,
+    classification: MoveClassification? = null,
+    evaluationScore: EngineScore? = null,
     onShowResultClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -98,6 +105,33 @@ fun TurnStatusBar(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                 )
+            }
+            if (classification != null) {
+                Image(
+                    painter = painterResource(classificationDrawableRes(classification)),
+                    contentDescription = classificationLabel(classification),
+                    modifier = Modifier
+                        .size(18.dp)
+                        .testTag("turn_classification_badge")
+                )
+            }
+            val evalText = MoveClassifier.formatWhiteScore(evaluationScore)
+            if (evalText != null) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh
+                ) {
+                    Text(
+                        text = evalText,
+                        fontFamily = JetBrainsMono,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                            .testTag("turn_eval_chip")
+                    )
+                }
             }
         }
 

@@ -7,8 +7,52 @@
     <path
         android:fillColor="#262421"
         android:pathData="m69.3,72.5c0,7.18 -10.88,13 -24.3,13s-24.3,-5.82 -24.3,-13 10.88,-13 24.3,-13 24.3,5.82 24.3,13z"
+        android:strokeAlpha="0.28"
+        android:fillAlpha="0.28" />
+    <path
+        android:pathData="m45,52.493c11.951,0 22.176,3.663 22.492,17.313l0.008,0.657v0.006c0,6.368 -10.074,11.53 -22.5,11.53 -12.426,0 -22.5,-5.163 -22.5,-11.53 0,-0.002 0,-0.004 0,-0.006l0.008,-0.658c0.316,-13.657 10.53,-17.312 22.492,-17.313z"
+        android:strokeColor="#1A1714"
+        android:strokeWidth="4.4"
         android:strokeAlpha="0.2"
-        android:fillAlpha="0.2" />
+        android:strokeLineJoin="round"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="m45,52.493c11.951,0 22.176,3.663 22.492,17.313l0.008,0.657v0.006c0,6.368 -10.074,11.53 -22.5,11.53 -12.426,0 -22.5,-5.163 -22.5,-11.53 0,-0.002 0,-0.004 0,-0.006l0.008,-0.658c0.316,-13.657 10.53,-17.312 22.492,-17.313z"
+        android:strokeColor="#24201C"
+        android:strokeWidth="2.0"
+        android:strokeAlpha="0.58"
+        android:strokeLineJoin="round"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="m45,52.493c7.741,0 14.756,1.538 18.825,6.331 -1.635,5.47 -6.495,9.782 -17.12,9.782 -12.248,0 -16.835,-5.729 -17.651,-12.358 4.118,-2.79 9.801,-3.755 15.946,-3.755z"
+        android:strokeColor="#1A1714"
+        android:strokeWidth="4.4"
+        android:strokeAlpha="0.2"
+        android:strokeLineJoin="round"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="m45,52.493c7.741,0 14.756,1.538 18.825,6.331 -1.635,5.47 -6.495,9.782 -17.12,9.782 -12.248,0 -16.835,-5.729 -17.651,-12.358 4.118,-2.79 9.801,-3.755 15.946,-3.755z"
+        android:strokeColor="#24201C"
+        android:strokeWidth="2.0"
+        android:strokeAlpha="0.58"
+        android:strokeLineJoin="round"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="m58.377,63.972c0.644,-0.304 1.161,-0.826 1.452,-1.475 1.961,-4.379 4.17,-10.101 4.17,-17.833 0,-8.998 -4.311,-15.595 -7.707,-19.658 -0.384,-0.46 -1.092,-0.435 -1.452,0.043 -2.818,3.744 -5.478,7.9 -7.687,16.051l-5.225,0.034c3.303,-15.442 10.7,-18.046 10.7,-24.721 0,-4.006 -3.534,-7.256 -7.865,-7.256s-7.865,3.25 -7.865,7.256c0,1.864 0.823,4.409 0.823,4.409s-11.721,9.624 -11.721,23.842c0,7.586 2.55,14.065 4.171,17.808 0.288,0.665 0.811,1.2 1.467,1.51 8.458,4 18.28,3.992 26.738,-0.009z"
+        android:strokeColor="#1A1714"
+        android:strokeWidth="4.4"
+        android:strokeAlpha="0.2"
+        android:strokeLineJoin="round"
+        android:strokeLineCap="round"
+        android:fillType="evenOdd" />
+    <path
+        android:pathData="m58.377,63.972c0.644,-0.304 1.161,-0.826 1.452,-1.475 1.961,-4.379 4.17,-10.101 4.17,-17.833 0,-8.998 -4.311,-15.595 -7.707,-19.658 -0.384,-0.46 -1.092,-0.435 -1.452,0.043 -2.818,3.744 -5.478,7.9 -7.687,16.051l-5.225,0.034c3.303,-15.442 10.7,-18.046 10.7,-24.721 0,-4.006 -3.534,-7.256 -7.865,-7.256s-7.865,3.25 -7.865,7.256c0,1.864 0.823,4.409 0.823,4.409s-11.721,9.624 -11.721,23.842c0,7.586 2.55,14.065 4.171,17.808 0.288,0.665 0.811,1.2 1.467,1.51 8.458,4 18.28,3.992 26.738,-0.009z"
+        android:strokeColor="#24201C"
+        android:strokeWidth="2.0"
+        android:strokeAlpha="0.58"
+        android:strokeLineJoin="round"
+        android:strokeLineCap="round"
+        android:fillType="evenOdd" />
     <path
         android:fillColor="#E7E6E5"
         android:pathData="m45,52.493c11.951,0 22.176,3.663 22.492,17.313l0.008,0.657v0.006c0,6.368 -10.074,11.53 -22.5,11.53 -12.426,0 -22.5,-5.163 -22.5,-11.53 0,-0.002 0,-0.004 0,-0.006l0.008,-0.658c0.316,-13.657 10.53,-17.312 22.492,-17.313z" />

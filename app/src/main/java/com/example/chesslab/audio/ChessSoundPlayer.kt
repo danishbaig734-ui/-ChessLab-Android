@@ -24,7 +24,8 @@ enum class SoundEvent(val label: String) {
     CHECKMATE("Checkmate"),
     VICTORY("Victory"),
     DRAW("Draw"),
-    TIMEOUT("Timeout")
+    TIMEOUT("Timeout"),
+    BRILLIANT("Brilliant")
 }
 
 /**
@@ -95,7 +96,8 @@ object SoundEventResolver {
             SoundEvent.MOVE_OPPONENT,
             SoundEvent.CASTLE,
             SoundEvent.PROMOTE,
-            SoundEvent.ILLEGAL -> settings.soundMoveEnabled
+            SoundEvent.ILLEGAL,
+            SoundEvent.BRILLIANT -> settings.soundMoveEnabled
             SoundEvent.CAPTURE -> settings.soundCaptureEnabled
             SoundEvent.CHECK, SoundEvent.CHECKMATE -> settings.soundCheckMateEnabled
             SoundEvent.VICTORY, SoundEvent.DRAW, SoundEvent.TIMEOUT -> settings.soundGameEndEnabled
@@ -157,7 +159,8 @@ class ChessSoundPlayer(
             SoundEvent.CHECKMATE to R.raw.game_end,
             SoundEvent.VICTORY to R.raw.game_end,
             SoundEvent.DRAW to R.raw.game_draw,
-            SoundEvent.TIMEOUT to R.raw.game_end
+            SoundEvent.TIMEOUT to R.raw.game_end,
+            SoundEvent.BRILLIANT to R.raw.brilliant
         )
     }
 

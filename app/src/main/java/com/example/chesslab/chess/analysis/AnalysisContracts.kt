@@ -29,7 +29,13 @@ enum class MoveClassification {
     BOOK,
     INACCURACY,
     MISTAKE,
-    BLUNDER
+    BLUNDER,
+    FORCED,
+    MISS,
+    WINNER,
+    EQUAL,
+    TRICKY,
+    CORRECT
 }
 
 data class AnalysisOptions(
