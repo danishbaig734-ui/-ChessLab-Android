@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 env:
   STOCKFISH_TAG: sf_19
@@ -20,6 +20,21 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Decode persistent debug keystore
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "$DEBUG_KEYSTORE_BASE64" ]; then
+            echo "::error::Missing DEBUG_KEYSTORE_BASE64 repository secret."
+            exit 1
+          fi
+          printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > debug.keystore
+          if [ ! -s debug.keystore ]; then
+            echo "::error::Decoded debug.keystore is empty."
+            exit 1
+          fi
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -105,24 +120,7 @@ jobs:
           ls -lh app/src/main/jniLibs/arm64-v8a/libstockfish.so
 
       - name: Build Debug APK
-        run: |
-          # Use Android Gradle's built-in default debug signing in CI without
-          # modifying the project's Gradle files or requiring any keystore file.
-          INIT_SCRIPT="$RUNNER_TEMP/default-debug-signing.init.gradle"
-          cat <<'EOF' > "$INIT_SCRIPT"
-          allprojects { project ->
-            project.plugins.withId("com.android.application") {
-              def androidComponents = project.extensions.findByName("androidComponents")
-              if (androidComponents != null) {
-                androidComponents.finalizeDsl { android ->
-                  android.buildTypes.getByName("debug").signingConfig =
-                    android.signingConfigs.getByName("debug")
-                }
-              }
-            }
-          }
-          EOF
-          ./gradlew assembleDebug --init-script "$INIT_SCRIPT" --stacktrace --info
+        run: ./gradlew assembleDebug --stacktrace --info
 
       - name: Verify generated APK and bundled Stockfish library
         run: |
@@ -144,3 +142,11 @@ jobs:
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
+
+      - name: Upload APK to GitHub Release
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: ChessLab Latest Debug
+          files: app/build/outputs/apk/debug/app-debug.apk
