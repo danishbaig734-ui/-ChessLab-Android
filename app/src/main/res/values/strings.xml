@@ -70,4 +70,15 @@
     <string name="cd_board_square">Square %1$s</string>
     <string name="cd_piece_on_square">%1$s %2$s on %3$s</string>
     <string name="cd_promote_to">Promote to %1$s</string>
+    <string name="action_import_game">Import Game</string>
+    <string name="action_start_analysis">Start Analysis</string>
+    <string name="action_start_review">Start Review</string>
+    <string name="label_import_game_title">Import Game</string>
+    <string name="label_import_game_subtitle">Paste PGN text or choose a .pgn / .txt file to analyze.</string>
+    <string name="label_loading_stockfish">Loading Stockfish Analysis</string>
+    <string name="label_game_review_title">Game Review</string>
+    <string name="label_recent_games">Your Games</string>
+    <string name="label_recent_games_subtitle">Previously imported &amp; cached games</string>
+    <string name="label_no_saved_games_title">No games yet</string>
+    <string name="label_no_saved_games_body">Tap Import Game below to paste a PGN, run Stockfish analysis, and save it here for instant review.</string>
 </resources>

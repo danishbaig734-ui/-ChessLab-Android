@@ -39,6 +39,8 @@ import com.example.chesslab.chess.rules.ChessRules
 import com.example.chesslab.chess.rules.FenCodec
 import com.example.chesslab.data.AppPreferences
 import com.example.chesslab.data.BoardPaletteId
+import com.example.chesslab.data.SavedGameRecord
+import com.example.chesslab.data.SavedGamesStore
 import com.example.chesslab.data.SavedSession
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -71,11 +73,13 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
     internal var autoAnalyzeMainlineOnImport: Boolean = true
     internal var autoAnalyzeVariations: Boolean = true
 
+    internal var savedGamesStore: SavedGamesStore = SavedGamesStore.getInstance(application.applicationContext)
     private val preferences = AppPreferences(application.applicationContext)
     private val _uiState = MutableStateFlow(ChessLabUiState())
     val uiState: StateFlow<ChessLabUiState> = _uiState.asStateFlow()
 
     private var sessionLoaded = false
+    private var openSummaryOnAnalysisComplete = false
     private var restoreJob: Job? = null
     private var analysisJob: Job? = null
     private var variationAnalysisJob: Job? = null
@@ -104,6 +108,12 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             OpeningBook.initialize(application.applicationContext, parseDispatcher)
             refreshDetectedOpening()
+        }
+        viewModelScope.launch {
+            val loaded = runCatching { savedGamesStore.loadAll() }.getOrDefault(emptyList())
+            if (loaded.isNotEmpty()) {
+                _uiState.update { it.copy(savedGames = loaded) }
+            }
         }
         restoreJob = viewModelScope.launch {
             restoreSessionIfAvailable()
@@ -211,6 +221,7 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                     autoStartEngine = autoAnalyzeMainlineOnImport,
                     showEngineError = false
                 )
+                persistSavedGameSnapshot()
                 if (saved.isExploring && branch != null && branch.moves.isNotEmpty()) {
                     triggerVariationAnalysis(branch, branch.moves.size, triggerEngineOnMiss = true)
                 }
@@ -275,16 +286,236 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
         )
     }
 
+    fun openImportDialog() {
+        _uiState.update {
+            it.copy(
+                importFlowState = ImportFlowState.InputPgn,
+                showImportSheet = false,
+                importErrors = emptyList()
+            )
+        }
+    }
+
+    fun closeImportDialog() {
+        openSummaryOnAnalysisComplete = false
+        _uiState.update {
+            it.copy(
+                importFlowState = ImportFlowState.Idle,
+                showImportSheet = false,
+                isImporting = false,
+                importErrors = emptyList()
+            )
+        }
+    }
+
     fun openImportSheet() {
-        _uiState.update { it.copy(showImportSheet = true, importErrors = emptyList()) }
+        openImportDialog()
     }
 
     fun closeImportSheet() {
-        _uiState.update { it.copy(showImportSheet = false) }
+        closeImportDialog()
     }
 
     fun updateImportDraft(text: String) {
         _uiState.update { it.copy(importDraftText = text, importErrors = emptyList()) }
+    }
+
+    fun openHome() {
+        cancelPendingVariationAnalysis()
+        _uiState.update { it.copy(currentDestination = AppDestination.HOME) }
+    }
+
+    fun openGameSummary() {
+        cancelPendingVariationAnalysis()
+        if (_uiState.value.hasImportedGame) {
+            persistSavedGameSnapshot()
+            _uiState.update { it.copy(currentDestination = AppDestination.GAME_SUMMARY) }
+        } else {
+            _uiState.update { it.copy(currentDestination = AppDestination.HOME) }
+        }
+    }
+
+    fun startBoardReview(targetPly: Int = 0) {
+        if (!_uiState.value.hasImportedGame) return
+        val clamped = targetPly.coerceIn(0, _uiState.value.game.moves.size)
+        _uiState.update { it.copy(currentDestination = AppDestination.BOARD_REVIEW) }
+        goToMainlinePly(clamped, keepBranch = false)
+    }
+
+    fun cancelImportAnalysis() {
+        openSummaryOnAnalysisComplete = false
+        stopGameAnalysis()
+        _uiState.update {
+            it.copy(
+                importFlowState = ImportFlowState.Idle,
+                isImporting = false
+            )
+        }
+    }
+
+    fun proceedToSummaryAfterAnalysisError() {
+        openSummaryOnAnalysisComplete = false
+        _uiState.update {
+            it.copy(
+                importFlowState = ImportFlowState.Idle,
+                currentDestination = if (it.hasImportedGame) AppDestination.GAME_SUMMARY else AppDestination.HOME
+            )
+        }
+    }
+
+    fun deleteSavedGame(id: String) {
+        viewModelScope.launch {
+            val updated = runCatching { savedGamesStore.delete(id) }.getOrNull() ?: return@launch
+            _uiState.update { it.copy(savedGames = updated) }
+        }
+    }
+
+    fun openSavedGame(record: SavedGameRecord) {
+        viewModelScope.launch {
+            val result = withContext(parseDispatcher) {
+                PgnParser.parse(record.rawPgn)
+            }
+            if (result !is PgnImportResult.Success || result.games.isEmpty()) {
+                showMessage("Could not open saved game.")
+                return@launch
+            }
+            sessionLoaded = true
+            restoreJob?.cancel()
+            restoreJob = null
+            ChessRules.clearCaches()
+            fullSourcePgn = record.rawPgn
+            seenTerminalKeys.clear()
+            analysisJob?.cancel()
+            cancelPendingVariationAnalysis()
+            val idx = record.selectedGameIndex.coerceIn(0, result.games.lastIndex)
+            val game = result.games[idx]
+            _uiState.update {
+                it.copy(
+                    moveClassifications = emptyMap(),
+                    moveEvaluationScores = emptyMap(),
+                    fenEvaluationScores = emptyMap(),
+                    moveAccuracies = emptyMap(),
+                    variationFeedbacks = emptyMap(),
+                    lastMoveClassification = null,
+                    lastEvaluationScore = null,
+                    currentMoveFeedback = MoveFeedbackState.Unanalyzed,
+                    isAnalyzingGame = false,
+                    analysisProgress = null,
+                    mainlineAnalysisState = MainlineAnalysisState.Idle,
+                    currentDestination = AppDestination.GAME_SUMMARY
+                )
+            }
+            applyLoadedGameState(
+                games = result.games,
+                selectedIndex = idx,
+                targetPly = 0,
+                branch = null,
+                isExploring = false,
+                branchOffset = 0,
+                warnings = game.warnings,
+                suppressTerminalAutoShow = true
+            )
+            persistSession()
+            // Hydrate strictly from persistent cache (no blocking dialog).
+            startMainlineHydrationAndAnalysis(
+                autoStartEngine = autoAnalyzeMainlineOnImport,
+                showEngineError = false
+            )
+        }
+    }
+
+    fun startImportAndAnalyze(rawText: String) {
+        if (rawText.isBlank()) {
+            _uiState.update {
+                it.copy(importErrors = listOf(PgnError(0, "Please paste PGN text or choose a file.")))
+            }
+            return
+        }
+        openSummaryOnAnalysisComplete = true
+        _uiState.update {
+            it.copy(
+                isImporting = true,
+                importErrors = emptyList(),
+                importFlowState = ImportFlowState.InputPgn
+            )
+        }
+        viewModelScope.launch {
+            val result = withContext(parseDispatcher) {
+                PgnParser.parse(rawText)
+            }
+            when (result) {
+                is PgnImportResult.Success -> {
+                    sessionLoaded = true
+                    restoreJob?.cancel()
+                    restoreJob = null
+                    ChessRules.clearCaches()
+                    fullSourcePgn = rawText
+                    seenTerminalKeys.clear()
+                    analysisJob?.cancel()
+                    cancelPendingVariationAnalysis()
+                    val firstGame = result.games.first()
+                    val matchup = "${firstGame.headers.white} vs ${firstGame.headers.black}"
+                    _uiState.update {
+                        it.copy(
+                            moveClassifications = emptyMap(),
+                            moveEvaluationScores = emptyMap(),
+                            fenEvaluationScores = emptyMap(),
+                            moveAccuracies = emptyMap(),
+                            variationFeedbacks = emptyMap(),
+                            lastMoveClassification = null,
+                            lastEvaluationScore = null,
+                            currentMoveFeedback = MoveFeedbackState.Unanalyzed,
+                            isAnalyzingGame = false,
+                            analysisProgress = null,
+                            mainlineAnalysisState = MainlineAnalysisState.Idle,
+                            importFlowState = if (result.games.size > 1 || firstGame.moves.isEmpty()) {
+                                ImportFlowState.Idle
+                            } else {
+                                ImportFlowState.Analyzing(0, firstGame.moves.size, matchup)
+                            }
+                        )
+                    }
+                    applyLoadedGameState(
+                        games = result.games,
+                        selectedIndex = 0,
+                        targetPly = 0,
+                        branch = null,
+                        isExploring = false,
+                        branchOffset = 0,
+                        closeImport = true,
+                        showMultiPicker = result.games.size > 1,
+                        warnings = firstGame.warnings,
+                        suppressTerminalAutoShow = true
+                    )
+                    persistSession()
+                    persistSavedGameSnapshot()
+                    if (result.games.size > 1) {
+                        showMessage("Loaded ${result.games.size} games — pick one to analyze")
+                        return@launch
+                    }
+                    if (firstGame.moves.isEmpty()) {
+                        openSummaryOnAnalysisComplete = false
+                        _uiState.update { it.copy(currentDestination = AppDestination.GAME_SUMMARY) }
+                        return@launch
+                    }
+                    startMainlineHydrationAndAnalysis(
+                        autoStartEngine = true,
+                        showEngineError = false,
+                        driveImportPopup = true
+                    )
+                }
+                is PgnImportResult.Failure -> {
+                    openSummaryOnAnalysisComplete = false
+                    _uiState.update {
+                        it.copy(
+                            isImporting = false,
+                            importErrors = result.errors,
+                            importFlowState = ImportFlowState.InputPgn
+                        )
+                    }
+                }
+            }
+        }
     }
 
     fun openSettingsSheet() {
@@ -387,6 +618,7 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                         suppressTerminalAutoShow = true
                     )
                     persistSession()
+                    persistSavedGameSnapshot()
                     val msg = if (result.games.size > 1) {
                         "Loaded ${result.games.size} games — pick one to analyze"
                     } else {
@@ -411,7 +643,7 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun importPgnFromUri(uri: Uri) {
+    fun importPgnFromUri(uri: Uri, startDialogAnalysis: Boolean = false) {
         _uiState.update { it.copy(isImporting = true, importErrors = emptyList()) }
         val appContext = getApplication<Application>().applicationContext
         viewModelScope.launch(Dispatchers.IO) {
@@ -420,8 +652,12 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
             }
             textResult.fold(
                 onSuccess = { text ->
-                    _uiState.update { it.copy(importDraftText = text) }
-                    importPgnText(text)
+                    _uiState.update { it.copy(importDraftText = text, isImporting = false) }
+                    if (startDialogAnalysis) {
+                        startImportAndAnalyze(text)
+                    } else {
+                        importPgnText(text)
+                    }
                 },
                 onFailure = { ex ->
                     _uiState.update {
@@ -489,11 +725,37 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
             warnings = game.warnings,
             suppressTerminalAutoShow = true
         )
-        _uiState.update { it.copy(showMultiGameSheet = false) }
+        val drivePopup = openSummaryOnAnalysisComplete
+        _uiState.update {
+            it.copy(
+                showMultiGameSheet = false,
+                importFlowState = if (drivePopup && game.moves.isNotEmpty()) {
+                    ImportFlowState.Analyzing(
+                        0,
+                        game.moves.size,
+                        "${game.headers.white} vs ${game.headers.black}"
+                    )
+                } else {
+                    it.importFlowState
+                }
+            )
+        }
         persistSession()
+        persistSavedGameSnapshot()
+        if (drivePopup && game.moves.isEmpty()) {
+            openSummaryOnAnalysisComplete = false
+            _uiState.update {
+                it.copy(
+                    importFlowState = ImportFlowState.Idle,
+                    currentDestination = AppDestination.GAME_SUMMARY
+                )
+            }
+            return
+        }
         startMainlineHydrationAndAnalysis(
-            autoStartEngine = autoAnalyzeMainlineOnImport,
-            showEngineError = false
+            autoStartEngine = if (drivePopup) true else autoAnalyzeMainlineOnImport,
+            showEngineError = false,
+            driveImportPopup = drivePopup
         )
     }
 
@@ -1322,10 +1584,12 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
 
     private fun startMainlineHydrationAndAnalysis(
         autoStartEngine: Boolean,
-        showEngineError: Boolean
+        showEngineError: Boolean,
+        driveImportPopup: Boolean = false
     ) {
         val gameSnapshot = _uiState.value.game
         val moves = gameSnapshot.moves
+        val matchup = "${gameSnapshot.headers.white} vs ${gameSnapshot.headers.black}"
         analysisJob?.cancel()
 
         if (moves.isEmpty()) {
@@ -1439,15 +1703,24 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                     if (it.game.id != gameId) it else it.copy(
                         isAnalyzingGame = false,
                         analysisProgress = null,
-                        mainlineAnalysisState = MainlineAnalysisState.Completed(total)
+                        mainlineAnalysisState = MainlineAnalysisState.Completed(total),
+                        importFlowState = if (driveImportPopup) ImportFlowState.Idle else it.importFlowState,
+                        currentDestination = if (driveImportPopup && openSummaryOnAnalysisComplete) {
+                            AppDestination.GAME_SUMMARY
+                        } else {
+                            it.currentDestination
+                        }
                     )
                 }
+                if (driveImportPopup) openSummaryOnAnalysisComplete = false
+                persistSavedGameSnapshot()
                 return@launch
             }
 
             val engineAvailable = stockfishManager.uciEngine.isRunning ||
                 stockfishManager.storageManager.findInstalledAssets() != null
             if (!autoStartEngine || (!showEngineError && !engineAvailable)) {
+                val popupError = driveImportPopup && !engineAvailable
                 _uiState.update {
                     if (it.game.id != gameId) it else it.copy(
                         isAnalyzingGame = false,
@@ -1456,19 +1729,35 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                             MainlineAnalysisState.Cancelled(cachedCount, total)
                         } else {
                             MainlineAnalysisState.Idle
+                        },
+                        importFlowState = if (popupError) {
+                            ImportFlowState.AnalysisUnavailable(
+                                message = "Stockfish engine is not bundled on this build. You can still inspect the game summary and review moves on the board.",
+                                matchup = matchup
+                            )
+                        } else {
+                            it.importFlowState
                         }
                     )
                 }
+                if (popupError) openSummaryOnAnalysisComplete = false
+                persistSavedGameSnapshot()
                 return@launch
             }
 
             var completedSoFar = cachedCount
             var finishedCleanly = false
+            var failedMessage: String? = null
             _uiState.update {
                 it.copy(
                     isAnalyzingGame = true,
                     analysisProgress = completedSoFar to total,
-                    mainlineAnalysisState = MainlineAnalysisState.Running(completedSoFar, total)
+                    mainlineAnalysisState = MainlineAnalysisState.Running(completedSoFar, total),
+                    importFlowState = if (driveImportPopup) {
+                        ImportFlowState.Analyzing(completedSoFar, total, matchup)
+                    } else {
+                        it.importFlowState
+                    }
                 )
             }
 
@@ -1476,8 +1765,9 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                 OpeningBook.initialize(getApplication<Application>().applicationContext, parseDispatcher)
                 val readyResult = stockfishManager.ensureReady()
                 if (readyResult.isFailure) {
+                    failedMessage = readyResult.exceptionOrNull()?.message ?: "Stockfish engine is not ready."
                     if (showEngineError) {
-                        showMessage(readyResult.exceptionOrNull()?.message ?: "Stockfish engine is not ready.")
+                        showMessage(failedMessage)
                     }
                     return@launch
                 }
@@ -1552,13 +1842,19 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                                         },
                                         currentMoveFeedback = updatedFeedback,
                                         analysisProgress = completedSoFar to total,
-                                        mainlineAnalysisState = MainlineAnalysisState.Running(completedSoFar, total)
+                                        mainlineAnalysisState = MainlineAnalysisState.Running(completedSoFar, total),
+                                        importFlowState = if (driveImportPopup && current.importFlowState is ImportFlowState.Analyzing) {
+                                            ImportFlowState.Analyzing(completedSoFar, total, matchup)
+                                        } else {
+                                            current.importFlowState
+                                        }
                                     )
                                 }
                             },
                             onFailure = { ex ->
+                                failedMessage = ex.message ?: "Game review failed."
                                 if (showEngineError) {
-                                    showMessage(ex.message ?: "Game review failed.")
+                                    showMessage(failedMessage)
                                 }
                                 return@launch
                             }
@@ -1568,7 +1864,12 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                         _uiState.update {
                             if (it.game.id != gameId) it else it.copy(
                                 analysisProgress = completedSoFar to total,
-                                mainlineAnalysisState = MainlineAnalysisState.Running(completedSoFar, total)
+                                mainlineAnalysisState = MainlineAnalysisState.Running(completedSoFar, total),
+                                importFlowState = if (driveImportPopup && it.importFlowState is ImportFlowState.Analyzing) {
+                                    ImportFlowState.Analyzing(completedSoFar, total, matchup)
+                                } else {
+                                    it.importFlowState
+                                }
                             )
                         }
                     }
@@ -1579,6 +1880,8 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                 }
             } finally {
                 val finalDone = _uiState.value.moveClassifications.size.coerceAtMost(total)
+                val didCompletePopup = driveImportPopup && (finishedCleanly || finalDone >= total)
+                val didFailPopup = driveImportPopup && !didCompletePopup && failedMessage != null
                 _uiState.update { current ->
                     if (current.game.id != gameId) {
                         current.copy(isAnalyzingGame = false, analysisProgress = null)
@@ -1589,10 +1892,28 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                             mainlineAnalysisState = when {
                                 finishedCleanly || finalDone >= total -> MainlineAnalysisState.Completed(total)
                                 else -> MainlineAnalysisState.Cancelled(finalDone, total)
+                            },
+                            importFlowState = when {
+                                didCompletePopup -> ImportFlowState.Idle
+                                didFailPopup -> ImportFlowState.AnalysisUnavailable(
+                                    message = failedMessage ?: "Stockfish analysis failed.",
+                                    matchup = matchup
+                                )
+                                driveImportPopup && current.importFlowState is ImportFlowState.Analyzing -> ImportFlowState.Idle
+                                else -> current.importFlowState
+                            },
+                            currentDestination = if (didCompletePopup && openSummaryOnAnalysisComplete) {
+                                AppDestination.GAME_SUMMARY
+                            } else {
+                                current.currentDestination
                             }
                         )
                     }
                 }
+                if (didCompletePopup || didFailPopup) {
+                    openSummaryOnAnalysisComplete = false
+                }
+                persistSavedGameSnapshot()
             }
         }
     }
@@ -2008,6 +2329,37 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
         )
         viewModelScope.launch {
             runCatching { preferences.saveSession(session) }
+        }
+    }
+
+    private fun persistSavedGameSnapshot() {
+        val state = _uiState.value
+        if (!state.hasImportedGame) return
+        val raw = fullSourcePgn.ifBlank { PgnExporter.exportOriginal(state.game) }
+        if (raw.isBlank()) return
+        val summary = state.reviewSummary
+        val record = SavedGameRecord(
+            id = SavedGamesStore.computeId(raw, state.selectedGameIndex),
+            rawPgn = raw,
+            selectedGameIndex = state.selectedGameIndex,
+            white = state.game.headers.white.ifBlank { "White" },
+            black = state.game.headers.black.ifBlank { "Black" },
+            result = state.game.resultToken.ifBlank { "*" },
+            date = state.game.headers.date ?: "",
+            event = state.game.headers.event ?: "",
+            openingName = summary.openingName,
+            moveCount = (state.game.moves.size + 1) / 2,
+            totalPlies = state.game.moves.size,
+            analyzedPlies = summary.analyzedPlies,
+            whiteAccuracy = summary.whiteAccuracy,
+            blackAccuracy = summary.blackAccuracy,
+            whiteAcpl = summary.whiteAcpl,
+            blackAcpl = summary.blackAcpl,
+            lastReviewedAtMs = System.currentTimeMillis()
+        )
+        viewModelScope.launch(analysisDispatcher) {
+            val updated = runCatching { savedGamesStore.upsert(record) }.getOrNull() ?: return@launch
+            _uiState.update { it.copy(savedGames = updated) }
         }
     }
 

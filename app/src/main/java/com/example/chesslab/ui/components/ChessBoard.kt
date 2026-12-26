@@ -2,6 +2,8 @@ package com.example.chesslab.ui.components
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -50,6 +52,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import com.example.chesslab.chess.analysis.MoveClassification
 import com.example.chesslab.chess.model.GameStatus
 import com.example.chesslab.chess.model.Move
 import com.example.chesslab.chess.model.Piece
@@ -86,7 +89,8 @@ fun ChessBoard(
     illegalMoveTick: Int,
     onSquareTapped: (Square) -> Unit,
     onPieceDragged: (from: Square, to: Square) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    lastMoveClassification: MoveClassification? = null
 ) {
     val extras = LocalChessLabExtras.current
     val boardColors = extras.boardColors
@@ -280,6 +284,23 @@ fun ChessBoard(
             draggingFromState = draggingFromState,
             modifier = Modifier.fillMaxSize()
         )
+
+        // Layer 4.5: On-board move classification badge anchored at the top-right corner of lastMove.to
+        if (lastMove != null && lastMoveClassification != null) {
+            MoveClassificationBadgeLayer(
+                targetSquare = lastMove.to,
+                classification = lastMoveClassification,
+                moveAnimKey = moveAnimKey,
+                flipped = flipped,
+                reducedMotion = reducedMotion,
+                squareSizeDp = squareSizeDp,
+                squareSizePx = squareSizePx,
+                draggingFromState = draggingFromState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(4.5f)
+            )
+        }
 
         // Layer 5: Legal move dots & capture rings rendered above pieces so indicators are never occluded
         if (showLegalMoves && legalTargets.isNotEmpty()) {
@@ -636,6 +657,76 @@ private fun FloatingDraggedPiece(
                 }
             }
     )
+}
+
+@Composable
+private fun MoveClassificationBadgeLayer(
+    targetSquare: Square,
+    classification: MoveClassification,
+    moveAnimKey: Int,
+    flipped: Boolean,
+    reducedMotion: Boolean,
+    squareSizeDp: Dp,
+    squareSizePx: Float,
+    draggingFromState: State<Square?>,
+    modifier: Modifier = Modifier
+) {
+    val badgeSizeDp = remember(squareSizeDp) {
+        (squareSizeDp * 0.50f).coerceIn(18.dp, 28.dp)
+    }
+    val density = LocalDensity.current
+    val badgeSizePx = with(density) { badgeSizeDp.toPx() }
+    val edgePadPx = with(density) { 1.5.dp.toPx() }
+    val boardSizePx = squareSizePx * 8f
+
+    val col = if (flipped) 7 - targetSquare.file else targetSquare.file
+    val row = if (flipped) targetSquare.rank else 7 - targetSquare.rank
+    val maxOffset = (boardSizePx - badgeSizePx - edgePadPx).coerceAtLeast(edgePadPx)
+    val targetX = ((col + 1) * squareSizePx - badgeSizePx * 0.54f).coerceIn(edgePadPx, maxOffset)
+    val targetY = (row * squareSizePx - badgeSizePx * 0.46f).coerceIn(edgePadPx, maxOffset)
+
+    val badgeScale = remember { Animatable(1f) }
+    LaunchedEffect(moveAnimKey, classification, reducedMotion) {
+        if (reducedMotion) {
+            badgeScale.snapTo(1f)
+        } else {
+            badgeScale.snapTo(0.45f)
+            badgeScale.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(
+                    dampingRatio = 0.62f,
+                    stiffness = Spring.StiffnessMedium
+                )
+            )
+        }
+    }
+
+    val badgeDesc = remember(classification, targetSquare) {
+        "${classificationLabel(classification)} on ${targetSquare.algebraic}"
+    }
+
+    Box(modifier = modifier) {
+        Image(
+            painter = painterResource(id = classificationDrawableRes(classification)),
+            contentDescription = badgeDesc,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .size(badgeSizeDp)
+                .graphicsLayer {
+                    translationX = targetX
+                    translationY = targetY
+                    val s = badgeScale.value
+                    scaleX = s
+                    scaleY = s
+                    alpha = if (draggingFromState.value == targetSquare) {
+                        0f
+                    } else {
+                        ((s - 0.45f) / 0.55f).coerceIn(0f, 1f)
+                    }
+                }
+                .testTag("board_classification_badge")
+        )
+    }
 }
 
 private fun offsetToSquare(offset: Offset, squareSizePx: Float, flipped: Boolean): Square? {

@@ -3,6 +3,8 @@ package com.example.chesslab.ui.state
 import com.example.chesslab.chess.analysis.EngineScore
 import com.example.chesslab.chess.analysis.EvalBarMapper
 import com.example.chesslab.chess.analysis.EvalState
+import com.example.chesslab.chess.analysis.GameReviewSummary
+import com.example.chesslab.chess.analysis.GameReviewSummaryBuilder
 import com.example.chesslab.chess.analysis.MoveClassification
 import com.example.chesslab.chess.analysis.MoveClassifier
 import com.example.chesslab.chess.analysis.OpeningInfo
@@ -23,7 +25,28 @@ import com.example.chesslab.chess.model.PieceColor
 import com.example.chesslab.chess.model.Position
 import com.example.chesslab.chess.model.Square
 import com.example.chesslab.chess.rules.FenCodec
+import com.example.chesslab.data.SavedGameRecord
 import com.example.chesslab.data.UserSettings
+
+enum class AppDestination {
+    HOME,
+    GAME_SUMMARY,
+    BOARD_REVIEW
+}
+
+sealed interface ImportFlowState {
+    data object Idle : ImportFlowState
+    data object InputPgn : ImportFlowState
+    data class Analyzing(
+        val completed: Int,
+        val total: Int,
+        val matchup: String
+    ) : ImportFlowState
+    data class AnalysisUnavailable(
+        val message: String,
+        val matchup: String
+    ) : ImportFlowState
+}
 
 data class PendingPromotion(
     val from: Square,
@@ -32,6 +55,9 @@ data class PendingPromotion(
 )
 
 data class ChessLabUiState(
+    val currentDestination: AppDestination = AppDestination.HOME,
+    val savedGames: List<SavedGameRecord> = emptyList(),
+    val importFlowState: ImportFlowState = ImportFlowState.Idle,
     val games: List<ChessGame> = emptyList(),
     val selectedGameIndex: Int = 0,
     val game: ChessGame = ChessGame.empty(),
@@ -131,4 +157,13 @@ data class ChessLabUiState(
             }
             return EvalBarMapper.from(currentStatus, cachedScore)
         }
+
+    val reviewSummary: GameReviewSummary
+        get() = GameReviewSummaryBuilder.build(
+            game = game,
+            moveClassifications = moveClassifications,
+            moveEvaluationScores = moveEvaluationScores,
+            moveAccuracies = moveAccuracies,
+            detectedOpening = detectedOpening
+        )
 }

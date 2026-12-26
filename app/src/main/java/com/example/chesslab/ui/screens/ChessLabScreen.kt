@@ -3,6 +3,7 @@ package com.example.chesslab.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -29,6 +30,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.FileUpload
@@ -76,15 +78,17 @@ import com.example.chesslab.ui.components.ChessBoard
 import com.example.chesslab.ui.components.EndGameOverlay
 import com.example.chesslab.ui.components.EvaluationBar
 import com.example.chesslab.ui.components.GameInfoCard
-import com.example.chesslab.ui.components.ImportPgnSheet
+import com.example.chesslab.ui.components.ImportAnalysisDialog
 import com.example.chesslab.ui.components.MoveHistoryPanel
 import com.example.chesslab.ui.components.MultiGamePickerSheet
 import com.example.chesslab.ui.components.NavigationControlsBar
 import com.example.chesslab.ui.components.PromotionDialog
 import com.example.chesslab.ui.components.SettingsSheet
 import com.example.chesslab.ui.components.TurnStatusBar
+import com.example.chesslab.ui.state.AppDestination
 import com.example.chesslab.ui.state.ChessLabUiState
 import com.example.chesslab.ui.state.ChessLabViewModel
+import com.example.chesslab.ui.state.ImportFlowState
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.LocalChessLabExtras
 
@@ -121,7 +125,7 @@ fun ChessLabScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            viewModel.importPgnFromUri(uri)
+            viewModel.importPgnFromUri(uri, startDialogAnalysis = true)
         }
     }
 
@@ -144,114 +148,152 @@ fun ChessLabScreen(
         }
     }
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = WindowInsets.safeDrawing,
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                    titleContentColor = MaterialTheme.colorScheme.onBackground
-                ),
-                title = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(10.dp)
-                                .background(
-                                    color = MaterialTheme.colorScheme.primary,
-                                    shape = RoundedCornerShape(3.dp)
-                                )
-                        )
-                        Text(
-                            text = stringResource(R.string.app_name),
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                },
-                actions = {
-                    FilledTonalButton(
-                        onClick = viewModel::openImportSheet,
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                        ),
-                        modifier = Modifier
-                            .padding(end = 4.dp)
-                            .testTag("top_import_pgn_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.FileUpload,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(R.string.action_import_pgn),
-                            style = MaterialTheme.typography.labelLarge,
-                            maxLines = 1
-                        )
-                    }
-
-                    IconButton(
-                        onClick = viewModel::openSettingsSheet,
-                        modifier = Modifier.testTag("top_settings_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Settings,
-                            contentDescription = stringResource(R.string.action_settings),
-                            tint = MaterialTheme.colorScheme.onBackground
-                        )
-                    }
-                }
+    when (state.currentDestination) {
+        AppDestination.HOME -> {
+            HomeGamesScreen(
+                savedGames = state.savedGames,
+                snackbarHostState = snackbarHostState,
+                onImportGameClick = viewModel::openImportDialog,
+                onOpenSavedGame = viewModel::openSavedGame,
+                onDeleteSavedGame = viewModel::deleteSavedGame,
+                onOpenSettings = viewModel::openSettingsSheet
             )
         }
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-        ) {
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 12.dp)
-            ) {
-                val isWideLayout = maxWidth >= 680.dp
 
-                if (isWideLayout) {
-                    WideAnalysisLayout(
-                        state = state,
-                        viewModel = viewModel
+        AppDestination.GAME_SUMMARY -> {
+            GameReviewSummaryScreen(
+                summary = state.reviewSummary,
+                snackbarHostState = snackbarHostState,
+                onBack = viewModel::openHome,
+                onStartReview = { viewModel.startBoardReview(targetPly = 0) },
+                onJumpToPly = { ply -> viewModel.startBoardReview(targetPly = ply) },
+                onOpenSettings = viewModel::openSettingsSheet
+            )
+        }
+
+        AppDestination.BOARD_REVIEW -> {
+            BackHandler(onBack = viewModel::openGameSummary)
+            Scaffold(
+                containerColor = MaterialTheme.colorScheme.background,
+                contentWindowInsets = WindowInsets.safeDrawing,
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                topBar = {
+                    TopAppBar(
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = MaterialTheme.colorScheme.background,
+                            titleContentColor = MaterialTheme.colorScheme.onBackground
+                        ),
+                        navigationIcon = {
+                            IconButton(
+                                onClick = viewModel::openGameSummary,
+                                modifier = Modifier.testTag("board_back_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                                    contentDescription = "Back to game summary"
+                                )
+                            }
+                        },
+                        title = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .background(
+                                            color = MaterialTheme.colorScheme.primary,
+                                            shape = RoundedCornerShape(3.dp)
+                                        )
+                                )
+                                Text(
+                                    text = stringResource(R.string.app_name),
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        },
+                        actions = {
+                            FilledTonalButton(
+                                onClick = viewModel::openImportDialog,
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                ),
+                                modifier = Modifier
+                                    .padding(end = 4.dp)
+                                    .testTag("top_import_pgn_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.FileUpload,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(R.string.action_import_pgn),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    maxLines = 1
+                                )
+                            }
+
+                            IconButton(
+                                onClick = viewModel::openSettingsSheet,
+                                modifier = Modifier.testTag("top_settings_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Settings,
+                                    contentDescription = stringResource(R.string.action_settings),
+                                    tint = MaterialTheme.colorScheme.onBackground
+                                )
+                            }
+                        }
                     )
-                } else {
-                    CompactPhoneLayout(
-                        state = state,
-                        viewModel = viewModel
+                }
+            ) { innerPadding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                ) {
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 12.dp)
+                    ) {
+                        val isWideLayout = maxWidth >= 680.dp
+
+                        if (isWideLayout) {
+                            WideAnalysisLayout(
+                                state = state,
+                                viewModel = viewModel
+                            )
+                        } else {
+                            CompactPhoneLayout(
+                                state = state,
+                                viewModel = viewModel
+                            )
+                        }
+                    }
+
+                    EndGameOverlay(
+                        visible = state.showEndGameOverlay,
+                        termination = state.currentTermination,
+                        whiteName = state.game.headers.white,
+                        blackName = state.game.headers.black,
+                        perspective = state.settings.userPerspective,
+                        reducedMotion = state.settings.reducedMotion,
+                        onReviewGame = viewModel::dismissEndGameOverlay,
+                        onRestartExploration = viewModel::restartFromEndGameOverlay,
+                        onReturnToHistory = viewModel::dismissEndGameOverlay
                     )
                 }
             }
-
-            EndGameOverlay(
-                visible = state.showEndGameOverlay,
-                termination = state.currentTermination,
-                whiteName = state.game.headers.white,
-                blackName = state.game.headers.black,
-                perspective = state.settings.userPerspective,
-                reducedMotion = state.settings.reducedMotion,
-                onReviewGame = viewModel::dismissEndGameOverlay,
-                onRestartExploration = viewModel::restartFromEndGameOverlay,
-                onReturnToHistory = viewModel::dismissEndGameOverlay
-            )
         }
     }
 
@@ -264,22 +306,23 @@ fun ChessLabScreen(
         )
     }
 
-    // Import PGN modal sheet
-    if (state.showImportSheet) {
-        ImportPgnSheet(
-            draftText = state.importDraftText,
-            errors = state.importErrors,
-            isImporting = state.isImporting,
-            onDraftChange = viewModel::updateImportDraft,
-            onOpenFileClick = {
-                openPgnLauncher.launch(
-                    arrayOf("text/plain", "application/x-chess-pgn", "application/octet-stream", "*/*")
-                )
-            },
-            onLoadClick = { viewModel.importPgnText(state.importDraftText) },
-            onDismiss = viewModel::closeImportSheet
-        )
-    }
+    // Two-step Import Game -> Loading Stockfish Analysis popup dialog
+    ImportAnalysisDialog(
+        flowState = state.importFlowState,
+        draftText = state.importDraftText,
+        errors = state.importErrors,
+        isValidating = state.isImporting,
+        onDraftChange = viewModel::updateImportDraft,
+        onOpenFileClick = {
+            openPgnLauncher.launch(
+                arrayOf("text/plain", "application/x-chess-pgn", "application/octet-stream", "*/*")
+            )
+        },
+        onStartAnalysis = { viewModel.startImportAndAnalyze(state.importDraftText) },
+        onCancelAnalysis = viewModel::cancelImportAnalysis,
+        onProceedWithoutEngine = viewModel::proceedToSummaryAfterAnalysisError,
+        onDismiss = viewModel::closeImportDialog
+    )
 
     // Multi-game picker sheet
     if (state.showMultiGameSheet) {
@@ -652,6 +695,7 @@ private fun BoardWithEvalBar(
                 illegalMoveTick = state.illegalMoveFeedbackTick,
                 onSquareTapped = viewModel::onSquareTapped,
                 onPieceDragged = viewModel::onPieceDragged,
+                lastMoveClassification = state.lastMoveClassification,
                 modifier = Modifier.size(boardSizeDp)
             )
         }
