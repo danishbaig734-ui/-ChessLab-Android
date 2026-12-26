@@ -76,6 +76,24 @@ object MoveClassifier {
     }
 
     /**
+     * Reconstructs a White-perspective [EngineScore] from normalized White centipawns produced by
+     * [toWhiteCentipawns]. Mate sentinel values map back to [EngineScore.MateIn].
+     */
+    fun fromWhiteCentipawns(whiteCp: Int): EngineScore {
+        return when {
+            whiteCp >= MATE_THRESHOLD_CP -> {
+                val moves = ((MATE_BASE_CP - whiteCp) / MATE_STEP_CP).coerceIn(0, 199)
+                EngineScore.MateIn(moves)
+            }
+            whiteCp <= -MATE_THRESHOLD_CP -> {
+                val moves = ((MATE_BASE_CP + whiteCp) / MATE_STEP_CP).coerceIn(0, 199)
+                EngineScore.MateIn(-moves)
+            }
+            else -> EngineScore.Centipawns(whiteCp.coerceIn(-CP_CLAMP, CP_CLAMP))
+        }
+    }
+
+    /**
      * Logistic win probability in `[0.0, 1.0]` from a mover-perspective centipawn score.
      */
     fun winProbability(moverCentipawns: Int): Double {
@@ -134,8 +152,21 @@ object MoveClassifier {
     ): MoveClassification {
         if (legalMovesCount <= 1) return MoveClassification.FORCED
 
-        // 1. Book: fires ONLY when the move is present in the real OpeningBook dataset.
-        if (isBookMove) {
+        // 1. Book: fires ONLY when the move is present in the real OpeningBook dataset and does
+        //    not deliver immediate checkmate or blunder directly into a forced mate (e.g. Fool's Mate).
+        val allowsForcedMate = whiteCpBefore != null && whiteCpAfter != null &&
+            if (mover == PieceColor.WHITE) {
+                whiteCpBefore > -MATE_THRESHOLD_CP && whiteCpAfter <= -MATE_THRESHOLD_CP
+            } else {
+                whiteCpBefore < MATE_THRESHOLD_CP && whiteCpAfter >= MATE_THRESHOLD_CP
+            }
+        val deliversCheckmate = whiteCpAfter != null &&
+            if (mover == PieceColor.WHITE) {
+                whiteCpAfter >= MATE_BASE_CP
+            } else {
+                whiteCpAfter <= -MATE_BASE_CP
+            }
+        if (isBookMove && !allowsForcedMate && !deliversCheckmate) {
             return MoveClassification.BOOK
         }
 

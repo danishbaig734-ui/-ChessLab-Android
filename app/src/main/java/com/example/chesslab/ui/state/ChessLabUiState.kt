@@ -97,13 +97,22 @@ data class ChessLabUiState(
     val lastEvaluationScore: EngineScore? = null,
     val currentMoveFeedback: MoveFeedbackState = MoveFeedbackState.Unanalyzed,
     val detectedOpening: OpeningInfo? = null,
+    val mainlineOpening: OpeningInfo? = null,
     val isAnalyzingGame: Boolean = false,
     val analysisProgress: Pair<Int, Int>? = null,
     val mainlineAnalysisState: MainlineAnalysisState = MainlineAnalysisState.Idle,
-    val analysisCacheStats: AnalysisCacheStats = AnalysisCacheStats()
+    val analysisCacheStats: AnalysisCacheStats = AnalysisCacheStats(),
+    val currentSavedGameId: String? = null,
+    val analyzedDepth: Int? = null
 ) {
     val hasImportedGame: Boolean
         get() = game.rawPgn.isNotBlank() || game.moves.isNotEmpty() || game.isCustomStartPosition
+
+    val needsReanalyzeForDepth: Boolean
+        get() = moveClassifications.isNotEmpty() &&
+            analyzedDepth != null &&
+            stockfishConfig.moveTimeMs == null &&
+            analyzedDepth < stockfishConfig.clampedDepth
 
     val hasMultipleGames: Boolean
         get() = games.size > 1
@@ -164,6 +173,6 @@ data class ChessLabUiState(
             moveClassifications = moveClassifications,
             moveEvaluationScores = moveEvaluationScores,
             moveAccuracies = moveAccuracies,
-            detectedOpening = detectedOpening
+            detectedOpening = mainlineOpening ?: detectedOpening
         )
 }

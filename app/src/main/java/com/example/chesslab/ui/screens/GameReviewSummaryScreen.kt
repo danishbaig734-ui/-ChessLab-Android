@@ -32,18 +32,21 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Psychology
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -87,7 +90,12 @@ fun GameReviewSummaryScreen(
     onBack: () -> Unit,
     onStartReview: () -> Unit,
     onJumpToPly: (Int) -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    analyzedDepth: Int? = null,
+    currentEngineDepth: Int? = null,
+    isAnalyzingGame: Boolean = false,
+    analysisProgress: Pair<Int, Int>? = null,
+    onRestartAnalysis: (() -> Unit)? = null
 ) {
     BackHandler(onBack = onBack)
     val extras = LocalChessLabExtras.current
@@ -173,7 +181,14 @@ fun GameReviewSummaryScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 // 1. Summary callout card (adapted to ChessLab's M3 surface style)
-                SummaryCalloutCard(summary = summary)
+                SummaryCalloutCard(
+                    summary = summary,
+                    analyzedDepth = analyzedDepth,
+                    currentEngineDepth = currentEngineDepth,
+                    isAnalyzingGame = isAnalyzingGame,
+                    analysisProgress = analysisProgress,
+                    onRestartAnalysis = onRestartAnalysis
+                )
 
                 // 2. Smooth evaluation graph across all plies (tap to jump into Board Review at that move)
                 if (summary.graphPoints.size >= 2) {
@@ -198,17 +213,7 @@ fun GameReviewSummaryScreen(
                             .fillMaxWidth()
                             .padding(vertical = 8.dp)
                     ) {
-                        val rows = remember(summary.countsByClassification) {
-                            buildList {
-                                addAll(GameReviewSummaryBuilder.PRIMARY_ORDER)
-                                if (summary.whiteCount(MoveClassification.FORCED) > 0 ||
-                                    summary.blackCount(MoveClassification.FORCED) > 0
-                                ) {
-                                    add(MoveClassification.FORCED)
-                                }
-                            }
-                        }
-                        rows.forEach { cls ->
+                        GameReviewSummaryBuilder.PRIMARY_ORDER.forEach { cls ->
                             ClassificationBreakdownRow(
                                 classification = cls,
                                 whiteCount = summary.whiteCount(cls),
@@ -270,10 +275,19 @@ fun GameReviewSummaryScreen(
 }
 
 @Composable
-private fun SummaryCalloutCard(summary: GameReviewSummary) {
+private fun SummaryCalloutCard(
+    summary: GameReviewSummary,
+    analyzedDepth: Int?,
+    currentEngineDepth: Int?,
+    isAnalyzingGame: Boolean,
+    analysisProgress: Pair<Int, Int>?,
+    onRestartAnalysis: (() -> Unit)?
+) {
     val extras = LocalChessLabExtras.current
     val whiteLine = buildSideSummaryLine(
         label = "White",
+        sideMovesCount = summary.whiteMovesCount,
+        analyzedPlies = summary.analyzedPlies,
         accuracy = summary.whiteAccuracy,
         acpl = summary.whiteAcpl,
         inaccuracies = summary.whiteCount(MoveClassification.INACCURACY),
@@ -282,12 +296,26 @@ private fun SummaryCalloutCard(summary: GameReviewSummary) {
     )
     val blackLine = buildSideSummaryLine(
         label = "Black",
+        sideMovesCount = summary.blackMovesCount,
+        analyzedPlies = summary.analyzedPlies,
         accuracy = summary.blackAccuracy,
         acpl = summary.blackAcpl,
         inaccuracies = summary.blackCount(MoveClassification.INACCURACY),
         mistakes = summary.blackCount(MoveClassification.MISTAKE),
         blunders = summary.blackCount(MoveClassification.BLUNDER)
     )
+    val openingHeader = when {
+        !summary.openingName.isNullOrBlank() && !summary.openingEco.isNullOrBlank() &&
+            !summary.openingName.equals(summary.openingEco, ignoreCase = true) ->
+            "${summary.openingEco} · ${summary.openingName}"
+        !summary.openingName.isNullOrBlank() -> summary.openingName
+        !summary.openingEco.isNullOrBlank() -> summary.openingEco
+        else -> "Game Summary"
+    }
+    val showOpeningNa = summary.openingName.isNullOrBlank() && summary.openingEco.isNullOrBlank()
+    val depthChanged = analyzedDepth != null &&
+        currentEngineDepth != null &&
+        analyzedDepth != currentEngineDepth
 
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -297,47 +325,125 @@ private fun SummaryCalloutCard(summary: GameReviewSummary) {
             .fillMaxWidth()
             .testTag("summary_callout_card")
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(14.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.Top
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier.size(42.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.Top
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.Psychology,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier
-                        .padding(9.dp)
-                        .size(24.dp)
-                )
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.size(42.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Psychology,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .padding(9.dp)
+                            .size(24.dp)
+                    )
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = openingHeader,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (showOpeningNa) {
+                        Text(
+                            text = "Opening: N/A",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Text(
+                        text = whiteLine,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = blackLine,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Text(
-                    text = summary.openingName ?: "Game Summary",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = whiteLine,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = blackLine,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+
+            if (isAnalyzingGame && analysisProgress != null && analysisProgress.second > 0) {
+                val (done, total) = analysisProgress
+                val fraction = (done.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    LinearProgressIndicator(
+                        progress = { fraction },
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                    )
+                    Text(
+                        text = "Analyzing $done/$total plies…",
+                        fontFamily = JetBrainsMono,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            } else if (onRestartAnalysis != null && summary.totalPlies > 0) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (analyzedDepth != null) {
+                        Text(
+                            text = if (depthChanged) {
+                                "Cached at depth $analyzedDepth · engine depth $currentEngineDepth"
+                            } else {
+                                "Depth $analyzedDepth"
+                            },
+                            fontFamily = JetBrainsMono,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                    } else {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                    TextButton(
+                        onClick = onRestartAnalysis,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("summary_restart_analysis_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Refresh,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = if (depthChanged && currentEngineDepth != null) {
+                                "Re-analyze (D$currentEngineDepth)"
+                            } else {
+                                "Re-analyze"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
             }
         }
     }
@@ -345,18 +451,27 @@ private fun SummaryCalloutCard(summary: GameReviewSummary) {
 
 private fun buildSideSummaryLine(
     label: String,
+    sideMovesCount: Int,
+    analyzedPlies: Int,
     accuracy: Double?,
     acpl: Int?,
     inaccuracies: Int,
     mistakes: Int,
     blunders: Int
 ): String {
+    if (sideMovesCount == 0) {
+        return "$label: N/A (no moves)."
+    }
     if (accuracy == null) {
-        return "$label: not yet analyzed."
+        return if (analyzedPlies == 0) {
+            "$label: not yet analyzed."
+        } else {
+            "$label: N/A (score unavailable)."
+        }
     }
     val parts = mutableListOf<String>()
-    parts.add("${Math.round(accuracy)}% accuracy")
-    if (acpl != null) parts.add("$acpl ACPL")
+    parts.add("${String.format(Locale.US, "%.1f", accuracy)}% accuracy")
+    parts.add(if (acpl != null) "$acpl ACPL" else "N/A ACPL")
     parts.add("$inaccuracies ${if (inaccuracies == 1) "inaccuracy" else "inaccuracies"}")
     parts.add("$mistakes ${if (mistakes == 1) "mistake" else "mistakes"}")
     parts.add("$blunders ${if (blunders == 1) "blunder" else "blunders"}")
@@ -543,11 +658,12 @@ private fun PlayersAccuracySection(summary: GameReviewSummary) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(0.32f)
             )
-            Box(
+            Column(
                 modifier = Modifier
                     .weight(0.34f)
                     .padding(horizontal = 6.dp),
-                contentAlignment = Alignment.Center
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
@@ -566,12 +682,20 @@ private fun PlayersAccuracySection(summary: GameReviewSummary) {
                         modifier = Modifier.padding(vertical = 8.dp)
                     )
                 }
+                Text(
+                    text = summary.whiteAcpl?.let { "ACPL $it" } ?: "ACPL —",
+                    fontFamily = JetBrainsMono,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("summary_white_acpl")
+                )
             }
-            Box(
+            Column(
                 modifier = Modifier
                     .weight(0.34f)
                     .padding(horizontal = 6.dp),
-                contentAlignment = Alignment.Center
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
@@ -591,6 +715,13 @@ private fun PlayersAccuracySection(summary: GameReviewSummary) {
                         modifier = Modifier.padding(vertical = 8.dp)
                     )
                 }
+                Text(
+                    text = summary.blackAcpl?.let { "ACPL $it" } ?: "ACPL —",
+                    fontFamily = JetBrainsMono,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("summary_black_acpl")
+                )
             }
         }
     }
@@ -654,6 +785,7 @@ private fun PhaseRow(
     whiteAcc: Double?,
     blackAcc: Double?
 ) {
+    val phaseUnavailable = whiteAcc == null && blackAcc == null
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -661,10 +793,10 @@ private fun PhaseRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
-            text = label,
+            text = if (phaseUnavailable) "$label (N/A)" else label,
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.Medium,
-            color = MaterialTheme.colorScheme.onSurface,
+            color = if (phaseUnavailable) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.weight(0.42f)
         )
         Text(

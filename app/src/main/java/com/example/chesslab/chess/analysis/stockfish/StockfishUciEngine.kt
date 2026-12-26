@@ -456,7 +456,9 @@ class StockfishUciEngine(
                     if (line.startsWith("info ")) {
                         val parsed = UciParser.parseInfo(line)
                         if (parsed != null) {
-                            infosByMultiPv[parsed.multiPv] = parsed
+                            mergeUciInfo(infosByMultiPv[parsed.multiPv], parsed)?.let { merged ->
+                                infosByMultiPv[parsed.multiPv] = merged
+                            }
                             if (parsed.depth > maxDepth) maxDepth = parsed.depth
                             if (parsed.nodes > maxNodes) maxNodes = parsed.nodes
                             onInfo(parsed)
@@ -582,7 +584,9 @@ class StockfishUciEngine(
             if (line.startsWith("info ")) {
                 val parsed = UciParser.parseInfo(line)
                 if (parsed != null) {
-                    infosByMultiPv[parsed.multiPv] = parsed
+                    mergeUciInfo(infosByMultiPv[parsed.multiPv], parsed)?.let { merged ->
+                        infosByMultiPv[parsed.multiPv] = merged
+                    }
                     onInfo(parsed)
                 }
             } else if (line.startsWith("bestmove")) {
@@ -590,6 +594,23 @@ class StockfishUciEngine(
             }
         }
         return null
+    }
+
+    private fun mergeUciInfo(existing: UciInfo?, incoming: UciInfo): UciInfo? {
+        // Ignore score-less progress lines (e.g. `info depth 12 currmove e2e4`, `info depth 12 nodes ...`)
+        // when they would clobber an already-known scored PV line.
+        if (incoming.score == null) {
+            return existing
+        }
+        val existingExact = existing != null &&
+            existing.score != null &&
+            !existing.isLowerBound &&
+            !existing.isUpperBound
+        val incomingBound = incoming.isLowerBound || incoming.isUpperBound
+        if (existingExact && incomingBound && existing.depth == incoming.depth) {
+            return existing
+        }
+        return incoming
     }
 
     private fun destroyInternal() {

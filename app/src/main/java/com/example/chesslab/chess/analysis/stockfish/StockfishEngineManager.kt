@@ -181,6 +181,14 @@ class StockfishEngineManager(
         return analysisCache?.getPositionEval(position, evalConfig, minMultiPv = evalConfig.clampedMultiPv)
     }
 
+    suspend fun getCachedPositionEvalAnyDepth(
+        position: Position,
+        config: StockfishEngineConfig = engineConfig
+    ): CachedPositionEval? {
+        val evalConfig = config.copy(multiPv = config.clampedMultiPv.coerceAtLeast(2))
+        return analysisCache?.getPositionEvalAnyDepth(position, evalConfig, minMultiPv = evalConfig.clampedMultiPv)
+    }
+
     /**
      * Cache-only move classification lookup (never launches or queries Stockfish).
      */
@@ -191,6 +199,15 @@ class StockfishEngineManager(
     ): CachedMoveClassification? {
         val evalConfig = config.copy(multiPv = config.clampedMultiPv.coerceAtLeast(2))
         return analysisCache?.getMoveClassification(parentPosition, moveUci, evalConfig, minMultiPv = evalConfig.clampedMultiPv)
+    }
+
+    suspend fun getCachedMoveClassificationAnyDepth(
+        parentPosition: Position,
+        moveUci: String,
+        config: StockfishEngineConfig = engineConfig
+    ): CachedMoveClassification? {
+        val evalConfig = config.copy(multiPv = config.clampedMultiPv.coerceAtLeast(2))
+        return analysisCache?.getMoveClassificationAnyDepth(parentPosition, moveUci, evalConfig, minMultiPv = evalConfig.clampedMultiPv)
     }
 
     /**
@@ -207,7 +224,8 @@ class StockfishEngineManager(
         playedMoveUci: String,
         mover: PieceColor,
         legalMovesBeforeCount: Int,
-        plyNumber: Int
+        plyNumber: Int,
+        bypassCache: Boolean = false
     ): Result<MoveClassificationResult> {
         val evalConfig = engineConfig.copy(multiPv = engineConfig.clampedMultiPv.coerceAtLeast(2))
         val cache = analysisCache
@@ -216,16 +234,20 @@ class StockfishEngineManager(
         val isTerminalAfter = legalMovesAfter.isEmpty()
 
         // Fast-path: check persistent disk cache before touching Stockfish at all.
-        val cachedBefore = cache?.getPositionEval(positionBefore, evalConfig, minMultiPv = evalConfig.clampedMultiPv)
-        val cachedAfter = if (!isTerminalAfter) {
+        val cachedBefore = if (!bypassCache) {
+            cache?.getPositionEval(positionBefore, evalConfig, minMultiPv = evalConfig.clampedMultiPv)
+        } else null
+        val cachedAfter = if (!bypassCache && !isTerminalAfter) {
             cache?.getPositionEval(positionAfter, evalConfig, minMultiPv = evalConfig.clampedMultiPv)
         } else null
-        val cachedClass = cache?.getMoveClassification(
-            parentPosition = positionBefore,
-            moveUci = playedMoveUci,
-            config = evalConfig,
-            minMultiPv = evalConfig.clampedMultiPv
-        )
+        val cachedClass = if (!bypassCache) {
+            cache?.getMoveClassification(
+                parentPosition = positionBefore,
+                moveUci = playedMoveUci,
+                config = evalConfig,
+                minMultiPv = evalConfig.clampedMultiPv
+            )
+        } else null
         if (cachedClass != null && (isTerminalAfter || cachedAfter != null)) {
             val scoreAfter = if (isTerminalAfter) {
                 if (ChessRules.isInCheck(positionAfter, positionAfter.sideToMove)) {
@@ -236,12 +258,14 @@ class StockfishEngineManager(
             } else {
                 cachedAfter?.scoreWhitePov ?: cachedClass.scoreAfterWhitePov
             }
+            val scoreBefore = cachedBefore?.scoreWhitePov
+                ?: cachedClass.whiteCpBefore?.let { MoveClassifier.fromWhiteCentipawns(it) }
             return Result.success(
                 MoveClassificationResult(
                     classification = cachedClass.classification,
                     scoreAfter = scoreAfter,
                     accuracy = cachedClass.accuracy,
-                    scoreBefore = cachedBefore?.scoreWhitePov
+                    scoreBefore = scoreBefore
                 )
             )
         }

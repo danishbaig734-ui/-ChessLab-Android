@@ -2,6 +2,7 @@ package com.example.chesslab.chess.analysis
 
 import androidx.compose.runtime.Immutable
 import com.example.chesslab.chess.model.ChessGame
+import com.example.chesslab.chess.model.GameStatus
 import com.example.chesslab.chess.model.PieceColor
 import com.example.chesslab.chess.model.PieceType
 import com.example.chesslab.chess.model.Position
@@ -36,7 +37,10 @@ data class GameReviewSummary(
     val graphPoints: List<EvalGraphPoint>,
     val phases: List<PhaseAccuracy>,
     val analyzedPlies: Int,
-    val totalPlies: Int
+    val totalPlies: Int,
+    val openingEco: String? = null,
+    val whiteMovesCount: Int = 0,
+    val blackMovesCount: Int = 0
 ) {
     fun whiteCount(cls: MoveClassification): Int = countsByClassification[cls]?.first ?: 0
     fun blackCount(cls: MoveClassification): Int = countsByClassification[cls]?.second ?: 0
@@ -44,7 +48,7 @@ data class GameReviewSummary(
 
 object GameReviewSummaryBuilder {
 
-    // Display order mirroring familiar game review breakdowns using ChessLab's real MoveClassification tiers.
+    // Display order mirroring familiar game review breakdowns across all 11 MoveClassification tiers.
     val PRIMARY_ORDER: List<MoveClassification> = listOf(
         MoveClassification.BRILLIANT,
         MoveClassification.GREAT,
@@ -55,7 +59,8 @@ object GameReviewSummaryBuilder {
         MoveClassification.INACCURACY,
         MoveClassification.MISTAKE,
         MoveClassification.MISS,
-        MoveClassification.BLUNDER
+        MoveClassification.BLUNDER,
+        MoveClassification.FORCED
     )
 
     private const val ACPL_CLAMP_CP = 1000
@@ -89,10 +94,16 @@ object GameReviewSummaryBuilder {
         val endgameStartPly = moves.firstOrNull { nonPawnMaterialTotal(it.resultingPosition) <= ENDGAME_NON_PAWN_MATERIAL_THRESHOLD }?.ply
             ?: (moves.size + 1)
 
-        for (gm in moves) {
+        var whiteMovesCount = 0
+        var blackMovesCount = 0
+        var analyzedMainlinePlies = 0
+
+        for ((index, gm) in moves.withIndex()) {
             val ply = gm.ply
+            if (gm.side == PieceColor.WHITE) whiteMovesCount++ else blackMovesCount++
             val cls = moveClassifications[ply]
             if (cls != null) {
+                analyzedMainlinePlies++
                 if (gm.side == PieceColor.WHITE) {
                     whiteCounts[cls] = (whiteCounts[cls] ?: 0) + 1
                 } else {
@@ -119,13 +130,14 @@ object GameReviewSummaryBuilder {
                 }
             }
 
-            val cpBefore = clampedWhiteCpForAcpl(moveEvaluationScores[ply - 1])
-            val cpAfter = clampedWhiteCpForAcpl(moveEvaluationScores[ply])
+            val prevStatus = if (index > 0) moves[index - 1].statusAfter else null
+            val cpBefore = clampedWhiteCpForAcpl(moveEvaluationScores[ply - 1], prevStatus)
+            val cpAfter = clampedWhiteCpForAcpl(moveEvaluationScores[ply], gm.statusAfter)
             if (cpBefore != null && cpAfter != null) {
                 val loss = if (gm.side == PieceColor.WHITE) {
-                    (cpBefore - cpAfter).coerceAtLeast(0)
+                    (cpBefore - cpAfter).coerceIn(0, ACPL_CLAMP_CP)
                 } else {
-                    (cpAfter - cpBefore).coerceAtLeast(0)
+                    (cpAfter - cpBefore).coerceIn(0, ACPL_CLAMP_CP)
                 }
                 if (gm.side == PieceColor.WHITE) whiteCpLosses.add(loss) else blackCpLosses.add(loss)
             }
@@ -185,6 +197,8 @@ object GameReviewSummaryBuilder {
 
         val openingLabel = detectedOpening?.name
             ?: game.headers.opening?.takeIf { it.isNotBlank() }
+        val openingEco = detectedOpening?.eco?.takeIf { it.isNotBlank() }
+            ?: game.headers.tags["ECO"]?.takeIf { it.isNotBlank() && it != "?" }
 
         return GameReviewSummary(
             openingName = openingLabel,
@@ -198,18 +212,32 @@ object GameReviewSummaryBuilder {
             countsByClassification = countsMap,
             graphPoints = graphPoints,
             phases = phases,
-            analyzedPlies = moveClassifications.size.coerceAtMost(moves.size),
-            totalPlies = moves.size
+            analyzedPlies = analyzedMainlinePlies,
+            totalPlies = moves.size,
+            openingEco = openingEco,
+            whiteMovesCount = whiteMovesCount,
+            blackMovesCount = blackMovesCount
         )
     }
 
-    private fun clampedWhiteCpForAcpl(score: EngineScore?): Int? = when (score) {
-        null -> null
-        is EngineScore.Centipawns -> score.cp.coerceIn(-ACPL_CLAMP_CP, ACPL_CLAMP_CP)
-        is EngineScore.MateIn -> when {
-            score.moves > 0 -> ACPL_CLAMP_CP
-            score.moves < 0 -> -ACPL_CLAMP_CP
-            else -> null
+    private fun clampedWhiteCpForAcpl(
+        score: EngineScore?,
+        statusAtPosition: GameStatus? = null
+    ): Int? {
+        if (statusAtPosition is GameStatus.Checkmate) {
+            return if (statusAtPosition.winner == PieceColor.WHITE) ACPL_CLAMP_CP else -ACPL_CLAMP_CP
+        }
+        if (statusAtPosition is GameStatus.Stalemate) {
+            return 0
+        }
+        return when (score) {
+            null -> null
+            is EngineScore.Centipawns -> score.cp.coerceIn(-ACPL_CLAMP_CP, ACPL_CLAMP_CP)
+            is EngineScore.MateIn -> when {
+                score.moves > 0 -> ACPL_CLAMP_CP
+                score.moves < 0 -> -ACPL_CLAMP_CP
+                else -> null
+            }
         }
     }
 

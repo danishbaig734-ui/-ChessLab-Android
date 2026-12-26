@@ -1,7 +1,9 @@
 package com.example.chesslab.ui.state
 
 import android.app.Application
+import android.content.Intent
 import android.net.Uri
+import com.example.R
 import java.io.File
 import java.io.RandomAccessFile
 import androidx.lifecycle.AndroidViewModel
@@ -39,6 +41,8 @@ import com.example.chesslab.chess.rules.ChessRules
 import com.example.chesslab.chess.rules.FenCodec
 import com.example.chesslab.data.AppPreferences
 import com.example.chesslab.data.BoardPaletteId
+import com.example.chesslab.data.IntentPgnExtractor
+import com.example.chesslab.data.IntentPgnResult
 import com.example.chesslab.data.SavedGameRecord
 import com.example.chesslab.data.SavedGamesStore
 import com.example.chesslab.data.SavedSession
@@ -169,24 +173,10 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
 
     fun setAppInBackground(inBackground: Boolean) {
         soundController.setAppInBackground(inBackground)
-        if (inBackground) {
-            val wasAnalyzing = _uiState.value.isAnalyzingGame
-            val prevProgress = _uiState.value.analysisProgress
-            analysisJob?.cancel()
-            cancelPendingVariationAnalysis()
-            stockfishManager.uciEngine.stop()
-            if (wasAnalyzing) {
-                val total = _uiState.value.game.moves.size
-                val done = prevProgress?.first ?: _uiState.value.moveClassifications.size
-                _uiState.update {
-                    it.copy(
-                        isAnalyzingGame = false,
-                        analysisProgress = null,
-                        mainlineAnalysisState = if (total > 0) MainlineAnalysisState.Cancelled(done, total) else MainlineAnalysisState.Idle
-                    )
-                }
-            }
-        }
+        // Keep active Stockfish analysis and its progress popup running when the user switches
+        // to another app while ChessLab remains alive in the background. Audio is still
+        // stopped/suppressed via soundController above. Analysis only stops when the user
+        // cancels explicitly or when onCleared() destroys the ViewModel.
     }
 
     private suspend fun restoreSessionIfAvailable() {
@@ -320,8 +310,53 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
         _uiState.update { it.copy(importDraftText = text, importErrors = emptyList()) }
     }
 
+    /**
+     * Extracts PGN text or file content from a share/open-with intent off the main thread and
+     * prefills the import popup without auto-loading, auto-analyzing, or clearing the current game.
+     */
+    fun handleIncomingPgnIntent(intent: Intent?) {
+        if (!IntentPgnExtractor.isShareOrViewIntent(intent)) return
+        val appContext = getApplication<Application>().applicationContext
+        viewModelScope.launch {
+            val result = IntentPgnExtractor.extract(
+                context = appContext,
+                intent = intent,
+                ioDispatcher = parseDispatcher
+            )
+            when (result) {
+                is IntentPgnResult.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            importDraftText = result.pgn,
+                            importFlowState = ImportFlowState.InputPgn,
+                            showImportSheet = false,
+                            importErrors = emptyList(),
+                            isImporting = false,
+                            snackbarMessage = appContext.getString(R.string.msg_pgn_received)
+                        )
+                    }
+                }
+
+                is IntentPgnResult.Error -> {
+                    _uiState.update {
+                        it.copy(snackbarMessage = result.message)
+                    }
+                }
+
+                IntentPgnResult.Empty -> {
+                    _uiState.update {
+                        it.copy(snackbarMessage = appContext.getString(R.string.msg_pgn_share_empty))
+                    }
+                }
+            }
+        }
+    }
+
     fun openHome() {
         cancelPendingVariationAnalysis()
+        if (_uiState.value.hasImportedGame) {
+            persistSavedGameSnapshot()
+        }
         _uiState.update { it.copy(currentDestination = AppDestination.HOME) }
     }
 
@@ -402,6 +437,7 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                     isAnalyzingGame = false,
                     analysisProgress = null,
                     mainlineAnalysisState = MainlineAnalysisState.Idle,
+                    analyzedDepth = null,
                     currentDestination = AppDestination.GAME_SUMMARY
                 )
             }
@@ -468,6 +504,7 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                             isAnalyzingGame = false,
                             analysisProgress = null,
                             mainlineAnalysisState = MainlineAnalysisState.Idle,
+                            analyzedDepth = null,
                             importFlowState = if (result.games.size > 1 || firstGame.moves.isEmpty()) {
                                 ImportFlowState.Idle
                             } else {
@@ -601,7 +638,8 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                             currentMoveFeedback = MoveFeedbackState.Unanalyzed,
                             isAnalyzingGame = false,
                             analysisProgress = null,
-                            mainlineAnalysisState = MainlineAnalysisState.Idle
+                            mainlineAnalysisState = MainlineAnalysisState.Idle,
+                            analyzedDepth = null
                         )
                     }
                     val firstGame = result.games.first()
@@ -712,7 +750,8 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                 currentMoveFeedback = MoveFeedbackState.Unanalyzed,
                 isAnalyzingGame = false,
                 analysisProgress = null,
-                mainlineAnalysisState = MainlineAnalysisState.Idle
+                mainlineAnalysisState = MainlineAnalysisState.Idle,
+                analyzedDepth = null
             )
         }
         applyLoadedGameState(
@@ -1371,20 +1410,19 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
         analysisJob?.cancel()
         cancelPendingVariationAnalysis()
         stockfishManager.uciEngine.stop()
+        // Keep previously cached evaluations, classifications, and accuracies visible on screen
+        // when the engine depth changes. Users can explicitly restart analysis at the new depth
+        // via the Re-analyze button, or automatic upgrade fills in shallower plies in place.
         _uiState.update {
             it.copy(
                 stockfishConfig = next,
-                moveClassifications = emptyMap(),
-                moveEvaluationScores = emptyMap(),
-                fenEvaluationScores = emptyMap(),
-                moveAccuracies = emptyMap(),
-                variationFeedbacks = emptyMap(),
-                lastMoveClassification = null,
-                lastEvaluationScore = null,
-                currentMoveFeedback = MoveFeedbackState.Unanalyzed,
                 isAnalyzingGame = false,
                 analysisProgress = null,
-                mainlineAnalysisState = MainlineAnalysisState.Idle
+                mainlineAnalysisState = if (it.moveClassifications.isNotEmpty() && it.game.moves.isNotEmpty()) {
+                    MainlineAnalysisState.Completed(it.moveClassifications.size.coerceAtMost(it.game.moves.size))
+                } else {
+                    MainlineAnalysisState.Idle
+                }
             )
         }
         configApplyJob?.cancel()
@@ -1441,6 +1479,7 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
         analysisJob?.cancel()
         analysisJob = viewModelScope.launch(analysisDispatcher) {
             OpeningBook.initialize(getApplication<Application>().applicationContext, parseDispatcher)
+            refreshDetectedOpening()
             val evalResult = stockfishManager.evaluateMove(
                 positionBefore = posBefore,
                 positionAfter = posAfter,
@@ -1536,6 +1575,31 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
         startMainlineHydrationAndAnalysis(autoStartEngine = true, showEngineError = true)
     }
 
+    /**
+     * Explicitly restarts analysis of the current game at the current engine depth while keeping
+     * previously cached results visible underneath until each ply's refreshed result arrives.
+     */
+    fun restartGameAnalysis(openPopup: Boolean = false) {
+        val game = _uiState.value.game
+        if (game.moves.isEmpty()) {
+            showMessage("Import or make moves first to analyze the game.")
+            return
+        }
+        val matchup = "${game.headers.white} vs ${game.headers.black}"
+        if (openPopup) {
+            openSummaryOnAnalysisComplete = true
+            _uiState.update {
+                it.copy(importFlowState = ImportFlowState.Analyzing(0, game.moves.size, matchup))
+            }
+        }
+        startMainlineHydrationAndAnalysis(
+            autoStartEngine = true,
+            showEngineError = true,
+            driveImportPopup = openPopup,
+            forceReanalyze = true
+        )
+    }
+
     fun stopGameAnalysis() {
         val state = _uiState.value
         val total = state.game.moves.size
@@ -1555,6 +1619,7 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                 }
             )
         }
+        persistSavedGameSnapshot()
     }
 
     fun clearAnalysisCache() {
@@ -1575,7 +1640,8 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                     currentMoveFeedback = MoveFeedbackState.Unanalyzed,
                     mainlineAnalysisState = MainlineAnalysisState.Idle,
                     isAnalyzingGame = false,
-                    analysisProgress = null
+                    analysisProgress = null,
+                    analyzedDepth = null
                 )
             }
             showMessage("Analysis cache cleared")
@@ -1585,7 +1651,8 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
     private fun startMainlineHydrationAndAnalysis(
         autoStartEngine: Boolean,
         showEngineError: Boolean,
-        driveImportPopup: Boolean = false
+        driveImportPopup: Boolean = false,
+        forceReanalyze: Boolean = false
     ) {
         val gameSnapshot = _uiState.value.game
         val moves = gameSnapshot.moves
@@ -1612,13 +1679,20 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
             }
 
             // Phase 1: Hydrate strictly from persistent AnalysisCache (zero Stockfish calls).
+            // Exact-or-deeper hits go into `exactCachePlies`. If an exact entry is missing, fall
+            // back to any previously cached depth so the user never loses existing analysis when
+            // changing engine depth.
             val hydratedClassMap = LinkedHashMap<Int, MoveClassification>()
             val hydratedMoveScores = LinkedHashMap<Int, EngineScore>()
             val hydratedFenScores = LinkedHashMap<String, EngineScore>()
             val hydratedAccMap = LinkedHashMap<Int, Double>()
+            val exactCachePlies = HashSet<Int>()
+            val hydratedDepths = mutableListOf<Int>()
 
             val initNorm = FenCodec.toNormalizedPositionKey(gameSnapshot.initialPosition)
-            stockfishManager.getCachedPositionEval(gameSnapshot.initialPosition, evalConfig)?.let { cached0 ->
+            val cached0 = stockfishManager.getCachedPositionEval(gameSnapshot.initialPosition, evalConfig)
+                ?: stockfishManager.getCachedPositionEvalAnyDepth(gameSnapshot.initialPosition, evalConfig)
+            if (cached0 != null) {
                 hydratedMoveScores[0] = cached0.scoreWhitePov
                 hydratedFenScores[initNorm] = cached0.scoreWhitePov
             }
@@ -1631,12 +1705,16 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                 val afterNorm = FenCodec.toNormalizedPositionKey(afterPos)
                 val isTerminalAfter = ChessRules.legalMoves(afterPos).isEmpty()
 
-                val cachedPosEval = if (!isTerminalAfter) {
+                val exactPosEval = if (!isTerminalAfter) {
                     stockfishManager.getCachedPositionEval(afterPos, evalConfig)
                 } else null
-                if (cachedPosEval != null) {
-                    hydratedMoveScores[ply] = cachedPosEval.scoreWhitePov
-                    hydratedFenScores[afterNorm] = cachedPosEval.scoreWhitePov
+                val displayPosEval = exactPosEval ?: if (!isTerminalAfter) {
+                    stockfishManager.getCachedPositionEvalAnyDepth(afterPos, evalConfig)
+                } else null
+
+                if (displayPosEval != null) {
+                    hydratedMoveScores[ply] = displayPosEval.scoreWhitePov
+                    hydratedFenScores[afterNorm] = displayPosEval.scoreWhitePov
                 } else if (isTerminalAfter) {
                     val terminalScore = if (ChessRules.isInCheck(afterPos, afterPos.sideToMove)) {
                         EngineScore.MateIn(0)
@@ -1647,58 +1725,81 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                     hydratedFenScores[afterNorm] = terminalScore
                 }
 
-                val cachedClass = stockfishManager.getCachedMoveClassification(posBefore, gm.move.uci, evalConfig)
-                if (cachedClass != null && (isTerminalAfter || cachedPosEval != null)) {
-                    hydratedClassMap[ply] = cachedClass.classification
-                    cachedClass.accuracy?.let { hydratedAccMap[ply] = it }
-                    if (!hydratedMoveScores.containsKey(ply) && cachedClass.scoreAfterWhitePov != null) {
-                        hydratedMoveScores[ply] = cachedClass.scoreAfterWhitePov
-                        hydratedFenScores[afterNorm] = cachedClass.scoreAfterWhitePov
+                val exactClass = stockfishManager.getCachedMoveClassification(posBefore, gm.move.uci, evalConfig)
+                val displayClass = exactClass ?: stockfishManager.getCachedMoveClassificationAnyDepth(posBefore, gm.move.uci, evalConfig)
+
+                if (exactClass != null && (isTerminalAfter || exactPosEval != null)) {
+                    exactCachePlies.add(ply)
+                    exactPosEval?.depth?.let { hydratedDepths.add(it) }
+                        ?: hydratedDepths.add(exactClass.depth)
+                } else if (displayClass != null && (isTerminalAfter || displayPosEval != null)) {
+                    displayPosEval?.depth?.let { hydratedDepths.add(it) }
+                        ?: hydratedDepths.add(displayClass.depth)
+                }
+
+                if (displayClass != null && (isTerminalAfter || displayPosEval != null)) {
+                    hydratedClassMap[ply] = displayClass.classification
+                    displayClass.accuracy?.let { hydratedAccMap[ply] = it }
+                    if (ply == 1 && !hydratedMoveScores.containsKey(0) && displayClass.whiteCpBefore != null) {
+                        val beforeScore = MoveClassifier.fromWhiteCentipawns(displayClass.whiteCpBefore)
+                        hydratedMoveScores[0] = beforeScore
+                        hydratedFenScores[initNorm] = beforeScore
+                    }
+                    if (!hydratedMoveScores.containsKey(ply) && displayClass.scoreAfterWhitePov != null) {
+                        hydratedMoveScores[ply] = displayClass.scoreAfterWhitePov
+                        hydratedFenScores[afterNorm] = displayClass.scoreAfterWhitePov
                     }
                 }
                 posBefore = afterPos
             }
 
-            // Apply hydrated mainline cache immediately so UI/bar/review update without waiting.
-            _uiState.update { current ->
-                if (current.game.id != gameId) return@update current
-                val mergedClass = current.moveClassifications + hydratedClassMap
-                val mergedMoveEval = current.moveEvaluationScores + hydratedMoveScores
-                val mergedFenEval = current.fenEvaluationScores + hydratedFenScores
-                val mergedAcc = current.moveAccuracies + hydratedAccMap
+            val hydratedMinDepth = hydratedDepths.filter { it > 0 }.minOrNull()
 
-                if (current.isExploring) {
-                    current.copy(
-                        moveClassifications = mergedClass,
-                        moveEvaluationScores = mergedMoveEval,
-                        fenEvaluationScores = mergedFenEval,
-                        moveAccuracies = mergedAcc
-                    )
-                } else {
-                    val activePly = current.currentPly
-                    val activeNorm = FenCodec.toNormalizedPositionKey(current.currentPosition)
-                    val activeClass = if (activePly > 0) mergedClass[activePly] else null
-                    val activeEval = mergedMoveEval[activePly] ?: mergedFenEval[activeNorm]
-                    val activeAcc = if (activePly > 0) mergedAcc[activePly] else null
-                    val feedback = if (activePly > 0 && activeClass != null) {
-                        MoveFeedbackState.Cached(activeClass, activeEval, activeAcc)
+            // Apply hydrated mainline cache immediately so UI/bar/review update without waiting.
+            if (!forceReanalyze) {
+                _uiState.update { current ->
+                    if (current.game.id != gameId) return@update current
+                    val mergedClass = current.moveClassifications + hydratedClassMap
+                    val mergedMoveEval = current.moveEvaluationScores + hydratedMoveScores
+                    val mergedFenEval = current.fenEvaluationScores + hydratedFenScores
+                    val mergedAcc = current.moveAccuracies + hydratedAccMap
+                    val nextDepth = hydratedMinDepth ?: current.analyzedDepth
+
+                    if (current.isExploring) {
+                        current.copy(
+                            moveClassifications = mergedClass,
+                            moveEvaluationScores = mergedMoveEval,
+                            fenEvaluationScores = mergedFenEval,
+                            moveAccuracies = mergedAcc,
+                            analyzedDepth = nextDepth
+                        )
                     } else {
-                        MoveFeedbackState.Unanalyzed
+                        val activePly = current.currentPly
+                        val activeNorm = FenCodec.toNormalizedPositionKey(current.currentPosition)
+                        val activeClass = if (activePly > 0) mergedClass[activePly] else null
+                        val activeEval = mergedMoveEval[activePly] ?: mergedFenEval[activeNorm]
+                        val activeAcc = if (activePly > 0) mergedAcc[activePly] else null
+                        val feedback = if (activePly > 0 && activeClass != null) {
+                            MoveFeedbackState.Cached(activeClass, activeEval, activeAcc)
+                        } else {
+                            MoveFeedbackState.Unanalyzed
+                        }
+                        current.copy(
+                            moveClassifications = mergedClass,
+                            moveEvaluationScores = mergedMoveEval,
+                            fenEvaluationScores = mergedFenEval,
+                            moveAccuracies = mergedAcc,
+                            lastMoveClassification = activeClass,
+                            lastEvaluationScore = activeEval,
+                            currentMoveFeedback = feedback,
+                            analyzedDepth = nextDepth
+                        )
                     }
-                    current.copy(
-                        moveClassifications = mergedClass,
-                        moveEvaluationScores = mergedMoveEval,
-                        fenEvaluationScores = mergedFenEval,
-                        moveAccuracies = mergedAcc,
-                        lastMoveClassification = activeClass,
-                        lastEvaluationScore = activeEval,
-                        currentMoveFeedback = feedback
-                    )
                 }
             }
 
-            val cachedCount = _uiState.value.moveClassifications.size.coerceAtMost(total)
-            if (cachedCount >= total) {
+            val exactDoneCount = if (forceReanalyze) 0 else exactCachePlies.size.coerceAtMost(total)
+            if (!forceReanalyze && exactDoneCount >= total) {
                 _uiState.update {
                     if (it.game.id != gameId) it else it.copy(
                         isAnalyzingGame = false,
@@ -1721,14 +1822,15 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                 stockfishManager.storageManager.findInstalledAssets() != null
             if (!autoStartEngine || (!showEngineError && !engineAvailable)) {
                 val popupError = driveImportPopup && !engineAvailable
+                val displayedDone = _uiState.value.moveClassifications.size.coerceAtMost(total)
                 _uiState.update {
                     if (it.game.id != gameId) it else it.copy(
                         isAnalyzingGame = false,
                         analysisProgress = null,
-                        mainlineAnalysisState = if (cachedCount > 0) {
-                            MainlineAnalysisState.Cancelled(cachedCount, total)
-                        } else {
-                            MainlineAnalysisState.Idle
+                        mainlineAnalysisState = when {
+                            displayedDone >= total -> MainlineAnalysisState.Completed(total)
+                            displayedDone > 0 -> MainlineAnalysisState.Cancelled(displayedDone, total)
+                            else -> MainlineAnalysisState.Idle
                         },
                         importFlowState = if (popupError) {
                             ImportFlowState.AnalysisUnavailable(
@@ -1745,14 +1847,28 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                 return@launch
             }
 
-            var completedSoFar = cachedCount
+            val completedPlies = if (forceReanalyze) {
+                HashSet()
+            } else {
+                HashSet(exactCachePlies)
+            }
+            var completedSoFar = completedPlies.size.coerceAtMost(total)
             var finishedCleanly = false
             var failedMessage: String? = null
+            val freshDepth = if (evalConfig.moveTimeMs == null) evalConfig.clampedDepth else null
+
             _uiState.update {
+                val nextSaved = updateSavedGameProgressInMemory(
+                    list = it.savedGames,
+                    targetId = it.currentSavedGameId,
+                    analyzedPlies = completedSoFar,
+                    totalPlies = total
+                )
                 it.copy(
                     isAnalyzingGame = true,
                     analysisProgress = completedSoFar to total,
                     mainlineAnalysisState = MainlineAnalysisState.Running(completedSoFar, total),
+                    savedGames = nextSaved,
                     importFlowState = if (driveImportPopup) {
                         ImportFlowState.Analyzing(completedSoFar, total, matchup)
                     } else {
@@ -1763,6 +1879,7 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
 
             try {
                 OpeningBook.initialize(getApplication<Application>().applicationContext, parseDispatcher)
+                refreshDetectedOpening()
                 val readyResult = stockfishManager.ensureReady()
                 if (readyResult.isFailure) {
                     failedMessage = readyResult.exceptionOrNull()?.message ?: "Stockfish engine is not ready."
@@ -1773,18 +1890,16 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                 }
 
                 var iterPosBefore = gameSnapshot.initialPosition
+                var pliesSincePersist = 0
                 for (gameMove in moves) {
                     while (activeVariationRequests.get() > 0 && isActive) {
                         delay(25)
                     }
                     if (!isActive || _uiState.value.game.id != gameId) break
                     val ply = gameMove.ply
-                    val snapshot = _uiState.value
-                    val alreadyDone = snapshot.moveClassifications.containsKey(ply) &&
-                        (snapshot.moveEvaluationScores.containsKey(ply) ||
-                            ChessRules.legalMoves(gameMove.resultingPosition).isEmpty())
+                    val alreadyDoneExact = !forceReanalyze && exactCachePlies.contains(ply)
 
-                    if (!alreadyDone) {
+                    if (!alreadyDoneExact) {
                         val legalBeforeCount = ChessRules.legalMoves(iterPosBefore).size
                         val evalResult = stockfishManager.evaluateMove(
                             positionBefore = iterPosBefore,
@@ -1792,19 +1907,23 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                             playedMoveUci = gameMove.move.uci,
                             mover = gameMove.side,
                             legalMovesBeforeCount = legalBeforeCount,
-                            plyNumber = ply
+                            plyNumber = ply,
+                            bypassCache = forceReanalyze
                         )
                         if (!isActive || _uiState.value.game.id != gameId) break
                         evalResult.fold(
                             onSuccess = { res ->
                                 val beforeNorm = FenCodec.toNormalizedPositionKey(iterPosBefore)
                                 val afterNorm = FenCodec.toNormalizedPositionKey(gameMove.resultingPosition)
+                                completedPlies.add(ply)
+                                completedSoFar = completedPlies.size.coerceAtMost(total)
+                                pliesSincePersist++
                                 _uiState.update { current ->
                                     if (current.game.id != gameId) return@update current
                                     val nextClass = current.moveClassifications + (ply to res.classification)
                                     var nextEval = current.moveEvaluationScores
-                                    if (ply == 1 && res.scoreBefore != null && !nextEval.containsKey(0)) {
-                                        nextEval = nextEval + (0 to res.scoreBefore)
+                                    if (res.scoreBefore != null && !nextEval.containsKey(ply - 1)) {
+                                        nextEval = nextEval + ((ply - 1) to res.scoreBefore)
                                     }
                                     if (res.scoreAfter != null) {
                                         nextEval = nextEval + (ply to res.scoreAfter)
@@ -1821,7 +1940,6 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                                     } else {
                                         current.moveAccuracies
                                     }
-                                    completedSoFar = nextClass.size.coerceAtMost(total)
                                     val isViewingPly = !current.isExploring && current.currentPly == ply
                                     val isViewingPlyZero = !current.isExploring && current.currentPly == 0 && ply == 1
                                     val updatedFeedback = if (isViewingPly) {
@@ -1829,6 +1947,12 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                                     } else {
                                         current.currentMoveFeedback
                                     }
+                                    val nextSaved = updateSavedGameProgressInMemory(
+                                        list = current.savedGames,
+                                        targetId = current.currentSavedGameId,
+                                        analyzedPlies = maxOf(completedSoFar, nextClass.size.coerceAtMost(total)),
+                                        totalPlies = total
+                                    )
                                     current.copy(
                                         moveClassifications = nextClass,
                                         moveEvaluationScores = nextEval,
@@ -1843,12 +1967,17 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                                         currentMoveFeedback = updatedFeedback,
                                         analysisProgress = completedSoFar to total,
                                         mainlineAnalysisState = MainlineAnalysisState.Running(completedSoFar, total),
+                                        savedGames = nextSaved,
                                         importFlowState = if (driveImportPopup && current.importFlowState is ImportFlowState.Analyzing) {
                                             ImportFlowState.Analyzing(completedSoFar, total, matchup)
                                         } else {
                                             current.importFlowState
                                         }
                                     )
+                                }
+                                if (pliesSincePersist >= 4) {
+                                    pliesSincePersist = 0
+                                    persistSavedGameSnapshot()
                                 }
                             },
                             onFailure = { ex ->
@@ -1860,7 +1989,8 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                             }
                         )
                     } else {
-                        completedSoFar = _uiState.value.moveClassifications.size.coerceAtMost(total)
+                        completedPlies.add(ply)
+                        completedSoFar = completedPlies.size.coerceAtMost(total)
                         _uiState.update {
                             if (it.game.id != gameId) it else it.copy(
                                 analysisProgress = completedSoFar to total,
@@ -1879,7 +2009,8 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                     finishedCleanly = true
                 }
             } finally {
-                val finalDone = _uiState.value.moveClassifications.size.coerceAtMost(total)
+                val finalDone = completedPlies.size.coerceAtMost(total)
+                val uiDone = _uiState.value.moveClassifications.size.coerceAtMost(total)
                 val didCompletePopup = driveImportPopup && (finishedCleanly || finalDone >= total)
                 val didFailPopup = driveImportPopup && !didCompletePopup && failedMessage != null
                 _uiState.update { current ->
@@ -1889,9 +2020,11 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                         current.copy(
                             isAnalyzingGame = false,
                             analysisProgress = null,
+                            analyzedDepth = if (finishedCleanly && freshDepth != null) freshDepth else current.analyzedDepth,
                             mainlineAnalysisState = when {
                                 finishedCleanly || finalDone >= total -> MainlineAnalysisState.Completed(total)
-                                else -> MainlineAnalysisState.Cancelled(finalDone, total)
+                                uiDone >= total -> MainlineAnalysisState.Completed(total)
+                                else -> MainlineAnalysisState.Cancelled(maxOf(finalDone, uiDone), total)
                             },
                             importFlowState = when {
                                 didCompletePopup -> ImportFlowState.Idle
@@ -2039,6 +2172,7 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
             variationActiveInEngine = true
             try {
                 OpeningBook.initialize(getApplication<Application>().applicationContext, parseDispatcher)
+                refreshDetectedOpening()
                 val legalBeforeCount = ChessRules.legalMoves(posBefore).size
                 val evalResult = stockfishManager.evaluateMove(
                     positionBefore = posBefore,
@@ -2284,17 +2418,59 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                 showMultiGameSheet = if (showMultiPicker) true else it.showMultiGameSheet,
                 lastMoveClassification = cachedClass,
                 lastEvaluationScore = cachedEval,
-                currentMoveFeedback = feedback
+                currentMoveFeedback = feedback,
+                currentSavedGameId = computeActiveSavedGameId(game, selectedIndex)
             )
-            next.copy(detectedOpening = computeDetectedOpening(next))
+            next.copy(
+                detectedOpening = computeDetectedOpening(next),
+                mainlineOpening = computeMainlineOpening(next.game)
+            )
         }
+    }
+
+    private fun computeActiveSavedGameId(game: ChessGame, selectedIndex: Int): String? {
+        val raw = fullSourcePgn.ifBlank { game.rawPgn }
+        if (raw.isBlank()) return null
+        return SavedGamesStore.computeId(raw, selectedIndex)
+    }
+
+    private fun updateSavedGameProgressInMemory(
+        list: List<SavedGameRecord>,
+        targetId: String?,
+        analyzedPlies: Int,
+        totalPlies: Int
+    ): List<SavedGameRecord> {
+        if (targetId == null || list.isEmpty()) return list
+        val idx = list.indexOfFirst { it.id == targetId }
+        if (idx < 0) return list
+        val prev = list[idx]
+        val next = prev.copy(
+            analyzedPlies = maxOf(prev.analyzedPlies, analyzedPlies),
+            totalPlies = maxOf(prev.totalPlies, totalPlies)
+        )
+        if (next == prev) return list
+        return list.toMutableList().apply { set(idx, next) }
     }
 
     private fun refreshDetectedOpening() {
         _uiState.update { current ->
             val detected = computeDetectedOpening(current)
-            if (detected == current.detectedOpening) current else current.copy(detectedOpening = detected)
+            val mainline = computeMainlineOpening(current.game)
+            if (detected == current.detectedOpening && mainline == current.mainlineOpening) {
+                current
+            } else {
+                current.copy(detectedOpening = detected, mainlineOpening = mainline)
+            }
         }
+    }
+
+    private fun computeMainlineOpening(game: ChessGame): OpeningInfo? {
+        if (!OpeningBook.isLoaded || game.isCustomStartPosition) return null
+        var latest: OpeningInfo? = null
+        for (move in game.moves) {
+            OpeningBook.lookup(move.resultingPosition)?.let { latest = it }
+        }
+        return latest
     }
 
     private fun computeDetectedOpening(state: ChessLabUiState): OpeningInfo? {

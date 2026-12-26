@@ -168,6 +168,24 @@ class AnalysisCache internal constructor(
         entity.toDomain()
     }
 
+    suspend fun getPositionEvalAnyDepth(
+        position: Position,
+        config: StockfishEngineConfig,
+        minMultiPv: Int = config.clampedMultiPv.coerceAtLeast(2)
+    ): CachedPositionEval? = withContext(ioDispatcher) {
+        val normKey = FenCodec.toNormalizedPositionKey(position)
+        val moveTimeKey = config.clampedMoveTimeMs ?: -1L
+
+        val entity = dao.findPositionEvalAnyDepth(
+            normalizedPos = normKey,
+            skillLevel = config.clampedSkillLevel,
+            minMultiPv = minMultiPv,
+            moveTimeMs = moveTimeKey
+        ) ?: return@withContext null
+
+        entity.toDomain()
+    }
+
     suspend fun putPositionEval(
         position: Position,
         config: StockfishEngineConfig,
@@ -241,6 +259,25 @@ class AnalysisCache internal constructor(
                 accessTime = now
             )
         }
+
+        entity.toDomain()
+    }
+
+    suspend fun getMoveClassificationAnyDepth(
+        parentPosition: Position,
+        moveUci: String,
+        config: StockfishEngineConfig,
+        minMultiPv: Int = config.clampedMultiPv.coerceAtLeast(2)
+    ): CachedMoveClassification? = withContext(ioDispatcher) {
+        val parentNorm = FenCodec.toNormalizedPositionKey(parentPosition)
+        val moveTimeKey = config.clampedMoveTimeMs ?: -1L
+        val entity = dao.findMoveClassificationAnyDepth(
+            parentNormalizedPos = parentNorm,
+            moveUci = moveUci.lowercase(Locale.US),
+            skillLevel = config.clampedSkillLevel,
+            minMultiPv = minMultiPv,
+            moveTimeMs = moveTimeKey
+        ) ?: return@withContext null
 
         entity.toDomain()
     }

@@ -286,7 +286,7 @@ private fun InputPgnStep(
         PrimaryGreenButton(
             text = if (isValidating) "Validating PGN…" else stringResource(R.string.action_start_analysis),
             onClick = onStartAnalysis,
-            enabled = !isValidating,
+            enabled = !isValidating && draftText.isNotBlank(),
             leadingContent = if (isValidating) {
                 {
                     CircularProgressIndicator(

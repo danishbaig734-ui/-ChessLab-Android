@@ -28,6 +28,24 @@ interface AnalysisCacheDao {
         minDepth: Int
     ): PositionEvalEntity?
 
+    @Query(
+        """
+        SELECT * FROM position_evaluations
+        WHERE normalizedPos = :normalizedPos
+          AND skillLevel = :skillLevel
+          AND multiPv >= :minMultiPv
+          AND moveTimeMs = :moveTimeMs
+        ORDER BY depth DESC, lastAccessAt DESC
+        LIMIT 1
+        """
+    )
+    suspend fun findPositionEvalAnyDepth(
+        normalizedPos: String,
+        skillLevel: Int,
+        minMultiPv: Int,
+        moveTimeMs: Long
+    ): PositionEvalEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertPositionEval(entity: PositionEvalEntity)
 
@@ -89,6 +107,26 @@ interface AnalysisCacheDao {
         minMultiPv: Int,
         moveTimeMs: Long,
         minDepth: Int
+    ): MoveClassificationEntity?
+
+    @Query(
+        """
+        SELECT * FROM move_classifications
+        WHERE parentNormalizedPos = :parentNormalizedPos
+          AND moveUci = :moveUci
+          AND skillLevel = :skillLevel
+          AND multiPv >= :minMultiPv
+          AND moveTimeMs = :moveTimeMs
+        ORDER BY depth DESC, lastAccessAt DESC
+        LIMIT 1
+        """
+    )
+    suspend fun findMoveClassificationAnyDepth(
+        parentNormalizedPos: String,
+        moveUci: String,
+        skillLevel: Int,
+        minMultiPv: Int,
+        moveTimeMs: Long
     ): MoveClassificationEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)

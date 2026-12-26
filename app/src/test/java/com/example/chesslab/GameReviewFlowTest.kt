@@ -215,7 +215,7 @@ class GameReviewFlowTest {
 
         composeRule.onNodeWithTag("saved_games_list").assertIsDisplayed()
         composeRule.onNodeWithText("Alice vs Bob").assertIsDisplayed()
-        composeRule.onNodeWithText("Cached").assertIsDisplayed()
+        composeRule.onNodeWithText("analysis completed").assertIsDisplayed()
         composeRule.onNodeWithTag("saved_game_card_game_abc").performClick()
         assertEquals("game_abc", openedId)
 
@@ -307,5 +307,81 @@ class GameReviewFlowTest {
         composeRule.onNodeWithTag("summary_row_book").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("start_review_button").assertIsDisplayed().performClick()
         assertTrue(startReviewClicked)
+    }
+
+    @Test
+    fun homeGamesScreen_showsLiveProgressBarWhileAnalyzing() {
+        val record = SavedGameRecord(
+            id = "game_live",
+            rawPgn = samplePgn,
+            white = "Alice",
+            black = "Bob",
+            result = "1-0",
+            openingName = "Ruy Lopez",
+            moveCount = 3,
+            totalPlies = 6,
+            analyzedPlies = 1
+        )
+
+        composeRule.setContent {
+            ChessLabTheme {
+                HomeGamesScreen(
+                    savedGames = listOf(record),
+                    snackbarHostState = remember { SnackbarHostState() },
+                    onImportGameClick = {},
+                    onOpenSavedGame = {},
+                    onDeleteSavedGame = {},
+                    onOpenSettings = {},
+                    activeAnalysisGameId = "game_live",
+                    activeAnalysisProgress = 4 to 6,
+                    isAnalyzingGame = true
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("saved_game_progress_text_game_live", useUnmergedTree = true)
+            .assertIsDisplayed()
+            .assertTextContains("4/6", substring = true)
+        composeRule.onNodeWithTag("saved_game_progress_bar_game_live", useUnmergedTree = true)
+            .assertIsDisplayed()
+    }
+
+    @Test
+    fun gameReviewSummaryScreen_showsReanalyzeButtonWhenDepthChanges() {
+        val parsed = PgnParser.parse(samplePgn) as PgnImportResult.Success
+        val game = parsed.games.first()
+        val summary = GameReviewSummaryBuilder.build(
+            game = game,
+            moveClassifications = mapOf(1 to MoveClassification.BOOK),
+            moveEvaluationScores = mapOf(0 to EngineScore.Centipawns(15), 1 to EngineScore.Centipawns(25)),
+            moveAccuracies = mapOf(1 to 100.0),
+            detectedOpening = OpeningInfo("C60", "Ruy Lopez", "1. e4 e5 2. Nf3 Nc6 3. Bb5")
+        )
+        var restarted = false
+
+        composeRule.setContent {
+            ChessLabTheme {
+                GameReviewSummaryScreen(
+                    summary = summary,
+                    snackbarHostState = remember { SnackbarHostState() },
+                    onBack = {},
+                    onStartReview = {},
+                    onJumpToPly = {},
+                    onOpenSettings = {},
+                    analyzedDepth = 10,
+                    currentEngineDepth = 16,
+                    onRestartAnalysis = { restarted = true }
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Cached at depth 10 · engine depth 16").assertIsDisplayed()
+        composeRule.onNodeWithTag("summary_restart_analysis_button")
+            .assertIsDisplayed()
+            .assertTextContains("Re-analyze (D16)", substring = true)
+            .performClick()
+        assertTrue(restarted)
     }
 }

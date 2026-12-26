@@ -31,6 +31,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -69,7 +70,10 @@ fun HomeGamesScreen(
     onImportGameClick: () -> Unit,
     onOpenSavedGame: (SavedGameRecord) -> Unit,
     onDeleteSavedGame: (String) -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    activeAnalysisGameId: String? = null,
+    activeAnalysisProgress: Pair<Int, Int>? = null,
+    isAnalyzingGame: Boolean = false
 ) {
     val extras = LocalChessLabExtras.current
     var pendingDelete by remember { mutableStateOf<SavedGameRecord?>(null) }
@@ -243,8 +247,11 @@ fun HomeGamesScreen(
                         contentPadding = PaddingValues(bottom = 12.dp)
                     ) {
                         items(savedGames, key = { it.id }) { record ->
+                            val isActiveAnalyzing = isAnalyzingGame && activeAnalysisGameId == record.id
                             SavedGameCard(
                                 record = record,
+                                isAnalyzing = isActiveAnalyzing,
+                                liveProgress = if (isActiveAnalyzing) activeAnalysisProgress else null,
                                 onClick = { onOpenSavedGame(record) },
                                 onDeleteClick = { pendingDelete = record }
                             )
@@ -287,10 +294,15 @@ fun HomeGamesScreen(
 @Composable
 private fun SavedGameCard(
     record: SavedGameRecord,
+    isAnalyzing: Boolean = false,
+    liveProgress: Pair<Int, Int>? = null,
     onClick: () -> Unit,
     onDeleteClick: () -> Unit
 ) {
     val extras = LocalChessLabExtras.current
+    val effectiveDone = liveProgress?.first ?: record.analyzedPlies
+    val effectiveTotal = (liveProgress?.second ?: record.totalPlies).coerceAtLeast(record.totalPlies)
+    val effectiveFullyAnalyzed = !isAnalyzing && effectiveTotal > 0 && effectiveDone >= effectiveTotal
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
@@ -375,7 +387,9 @@ private fun SavedGameCard(
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(end = 10.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(end = 10.dp)
             ) {
                 if (record.whiteAccuracy != null) {
                     AccuracyPill(
@@ -392,38 +406,72 @@ private fun SavedGameCard(
                     )
                 }
                 Spacer(modifier = Modifier.weight(1f))
-                if (record.isFullyAnalyzed) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.CheckCircle,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(14.dp)
-                        )
+                when {
+                    isAnalyzing && effectiveTotal > 0 -> {
+                        val pct = ((effectiveDone.toFloat() / effectiveTotal.toFloat()) * 100f)
+                            .toInt()
+                            .coerceIn(0, 100)
                         Text(
-                            text = "Cached",
+                            text = "Analyzing $effectiveDone/$effectiveTotal ($pct%)",
+                            fontFamily = JetBrainsMono,
                             style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.primary
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("saved_game_progress_text_${record.id}")
                         )
                     }
-                } else if (record.analyzedPlies > 0) {
-                    Text(
-                        text = "${record.analyzedPlies}/${record.totalPlies} plies",
-                        fontFamily = JetBrainsMono,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                } else {
-                    Text(
-                        text = "Not analyzed",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    effectiveFullyAnalyzed -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.CheckCircle,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "analysis completed",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                    effectiveDone > 0 -> {
+                        Text(
+                            text = "$effectiveDone/$effectiveTotal plies",
+                            fontFamily = JetBrainsMono,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    else -> {
+                        Text(
+                            text = "Not analyzed",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
+            }
+
+            if (isAnalyzing && effectiveTotal > 0) {
+                val fraction = (effectiveDone.toFloat() / effectiveTotal.toFloat()).coerceIn(0f, 1f)
+                LinearProgressIndicator(
+                    progress = { fraction },
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(end = 10.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .testTag("saved_game_progress_bar_${record.id}")
+                )
             }
         }
     }

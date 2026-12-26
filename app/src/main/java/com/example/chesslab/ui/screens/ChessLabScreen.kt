@@ -36,6 +36,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -156,7 +157,10 @@ fun ChessLabScreen(
                 onImportGameClick = viewModel::openImportDialog,
                 onOpenSavedGame = viewModel::openSavedGame,
                 onDeleteSavedGame = viewModel::deleteSavedGame,
-                onOpenSettings = viewModel::openSettingsSheet
+                onOpenSettings = viewModel::openSettingsSheet,
+                activeAnalysisGameId = state.currentSavedGameId,
+                activeAnalysisProgress = state.analysisProgress,
+                isAnalyzingGame = state.isAnalyzingGame
             )
         }
 
@@ -167,7 +171,12 @@ fun ChessLabScreen(
                 onBack = viewModel::openHome,
                 onStartReview = { viewModel.startBoardReview(targetPly = 0) },
                 onJumpToPly = { ply -> viewModel.startBoardReview(targetPly = ply) },
-                onOpenSettings = viewModel::openSettingsSheet
+                onOpenSettings = viewModel::openSettingsSheet,
+                analyzedDepth = state.analyzedDepth,
+                currentEngineDepth = if (state.stockfishConfig.moveTimeMs == null) state.stockfishConfig.clampedDepth else null,
+                isAnalyzingGame = state.isAnalyzingGame,
+                analysisProgress = state.analysisProgress,
+                onRestartAnalysis = { viewModel.restartGameAnalysis(openPopup = true) }
             )
         }
 
@@ -480,8 +489,11 @@ private fun CompactPhoneLayout(
 
         AnalysisStatusBanner(
             analysisState = state.mainlineAnalysisState,
+            analyzedDepth = state.analyzedDepth,
+            currentEngineDepth = if (state.stockfishConfig.moveTimeMs == null) state.stockfishConfig.clampedDepth else null,
             onCancel = viewModel::stopGameAnalysis,
             onResume = viewModel::analyzeGame,
+            onRestart = { viewModel.restartGameAnalysis(openPopup = false) },
             modifier = Modifier.widthIn(max = 560.dp)
         )
 
@@ -589,8 +601,11 @@ private fun WideAnalysisLayout(
 
             AnalysisStatusBanner(
                 analysisState = state.mainlineAnalysisState,
+                analyzedDepth = state.analyzedDepth,
+                currentEngineDepth = if (state.stockfishConfig.moveTimeMs == null) state.stockfishConfig.clampedDepth else null,
                 onCancel = viewModel::stopGameAnalysis,
-                onResume = viewModel::analyzeGame
+                onResume = viewModel::analyzeGame,
+                onRestart = { viewModel.restartGameAnalysis(openPopup = false) }
             )
 
             MoveHistoryPanel(
@@ -707,6 +722,9 @@ private fun AnalysisStatusBanner(
     analysisState: MainlineAnalysisState,
     onCancel: () -> Unit,
     onResume: () -> Unit,
+    analyzedDepth: Int? = null,
+    currentEngineDepth: Int? = null,
+    onRestart: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     if (analysisState is MainlineAnalysisState.Idle) return
@@ -794,26 +812,62 @@ private fun AnalysisStatusBanner(
                 }
             }
             is MainlineAnalysisState.Completed -> {
+                val depthChanged = analyzedDepth != null &&
+                    currentEngineDepth != null &&
+                    analyzedDepth != currentEngineDepth
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.CheckCircle,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Text(
-                        text = "Analyzed ${analysisState.total}/${analysisState.total} moves",
-                        fontFamily = JetBrainsMono,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.testTag("analysis_completed_badge")
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.CheckCircle,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = if (depthChanged) {
+                                "Analyzed ${analysisState.total}/${analysisState.total} (D$analyzedDepth)"
+                            } else {
+                                "Analyzed ${analysisState.total}/${analysisState.total} moves"
+                            },
+                            fontFamily = JetBrainsMono,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("analysis_completed_badge")
+                        )
+                    }
+                    if (onRestart != null) {
+                        TextButton(
+                            onClick = onRestart,
+                            modifier = Modifier.testTag("restart_analysis_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = if (depthChanged && currentEngineDepth != null) {
+                                    "Re-analyze (D$currentEngineDepth)"
+                                } else {
+                                    "Re-analyze"
+                                },
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                    }
                 }
             }
             MainlineAnalysisState.Idle -> Unit

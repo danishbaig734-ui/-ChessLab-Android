@@ -81,4 +81,7 @@
     <string name="label_recent_games_subtitle">Previously imported &amp; cached games</string>
     <string name="label_no_saved_games_title">No games yet</string>
     <string name="label_no_saved_games_body">Tap Import Game below to paste a PGN, run Stockfish analysis, and save it here for instant review.</string>
+    <string name="msg_pgn_received">PGN received — tap Start Analysis</string>
+    <string name="msg_pgn_share_empty">No PGN text found in the shared item.</string>
+    <string name="msg_pgn_share_read_failed">Could not read the shared PGN file.</string>
 </resources>
