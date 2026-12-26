@@ -18,6 +18,15 @@ data class ChessLabExtras(
     val checkAccent: Color,
     val checkContainer: Color,
     val hairlineBorder: Color,
+    val wonContainer: Color,
+    val wonBorder: Color,
+    val wonAccent: Color,
+    val lostContainer: Color,
+    val lostBorder: Color,
+    val lostAccent: Color,
+    val drawContainer: Color,
+    val drawBorder: Color,
+    val drawAccent: Color,
     val isDark: Boolean
 )
 
@@ -29,6 +38,15 @@ val LocalChessLabExtras = staticCompositionLocalOf {
         checkAccent = CheckCrimson,
         checkContainer = CheckCrimsonContainerDark,
         hairlineBorder = CharcoalBorder,
+        wonContainer = OutcomeWonContainerDark,
+        wonBorder = OutcomeWonBorderDark,
+        wonAccent = OutcomeWonAccentDark,
+        lostContainer = OutcomeLostContainerDark,
+        lostBorder = OutcomeLostBorderDark,
+        lostAccent = OutcomeLostAccentDark,
+        drawContainer = OutcomeDrawContainerDark,
+        drawBorder = OutcomeDrawBorderDark,
+        drawAccent = OutcomeDrawAccentDark,
         isDark = true
     )
 }
@@ -101,6 +119,15 @@ fun ChessLabTheme(
         checkAccent = if (darkTheme) CheckCrimson else Color(0xFFB33939),
         checkContainer = if (darkTheme) CheckCrimsonContainerDark else CheckCrimsonContainerLight,
         hairlineBorder = if (darkTheme) CharcoalBorder else AlabasterBorder,
+        wonContainer = if (darkTheme) OutcomeWonContainerDark else OutcomeWonContainerLight,
+        wonBorder = if (darkTheme) OutcomeWonBorderDark else OutcomeWonBorderLight,
+        wonAccent = if (darkTheme) OutcomeWonAccentDark else OutcomeWonAccentLight,
+        lostContainer = if (darkTheme) OutcomeLostContainerDark else OutcomeLostContainerLight,
+        lostBorder = if (darkTheme) OutcomeLostBorderDark else OutcomeLostBorderLight,
+        lostAccent = if (darkTheme) OutcomeLostAccentDark else OutcomeLostAccentLight,
+        drawContainer = if (darkTheme) OutcomeDrawContainerDark else OutcomeDrawContainerLight,
+        drawBorder = if (darkTheme) OutcomeDrawBorderDark else OutcomeDrawBorderLight,
+        drawAccent = if (darkTheme) OutcomeDrawAccentDark else OutcomeDrawAccentLight,
         isDark = darkTheme
     )
 

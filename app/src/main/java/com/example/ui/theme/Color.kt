@@ -36,6 +36,28 @@ val CheckCrimson = Color(0xFFE06464)
 val CheckCrimsonContainerDark = Color(0xFF3D2022)
 val CheckCrimsonContainerLight = Color(0xFFF9DADA)
 
+// Outcome card semantic colors (Main screen cached games)
+val OutcomeWonContainerDark = Color(0xFF193022)
+val OutcomeWonBorderDark = Color(0xFF4CA86B)
+val OutcomeWonAccentDark = Color(0xFF72D18E)
+val OutcomeWonContainerLight = Color(0xFFE2F4E7)
+val OutcomeWonBorderLight = Color(0xFF2F7A49)
+val OutcomeWonAccentLight = Color(0xFF1F6337)
+
+val OutcomeLostContainerDark = Color(0xFF341A1D)
+val OutcomeLostBorderDark = Color(0xFFD95B5B)
+val OutcomeLostAccentDark = Color(0xFFEF7A7A)
+val OutcomeLostContainerLight = Color(0xFFFCE6E6)
+val OutcomeLostBorderLight = Color(0xFFC03939)
+val OutcomeLostAccentLight = Color(0xFF9E2525)
+
+val OutcomeDrawContainerDark = Color(0xFF2B3036)
+val OutcomeDrawBorderDark = Color(0xFF7E8791)
+val OutcomeDrawAccentDark = Color(0xFFB4BCC4)
+val OutcomeDrawContainerLight = Color(0xFFE5E7EB)
+val OutcomeDrawBorderLight = Color(0xFF6B7280)
+val OutcomeDrawAccentLight = Color(0xFF4B5563)
+
 data class BoardColors(
     val lightSquare: Color,
     val darkSquare: Color,

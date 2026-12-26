@@ -98,4 +98,20 @@
     <string name="notification_analysis_failed_title">Analysis failed</string>
     <string name="label_engine_lines">Top Engine Lines</string>
     <string name="label_multipv_count">MultiPV %1$d</string>
+    <string name="label_username_dialog_title">Your Chess Username</string>
+    <string name="label_username_dialog_body">Enter your exact Chess.com or Lichess username. ChessLab uses it to color your cached games (Win / Loss / Stalemate) and auto-rotate the board when you play Black.</string>
+    <string name="label_username_input_label">Exact username (Chess.com / Lichess)</string>
+    <string name="label_username_hint">e.g. MagnusCarlsen</string>
+    <string name="action_save">Save</string>
+    <string name="action_skip">Later</string>
+    <string name="label_player_username">Player username</string>
+    <string name="label_set_username_chip">Set username</string>
+    <string name="label_outcome_won">Won</string>
+    <string name="label_outcome_lost">Lost</string>
+    <string name="label_outcome_stalemate">Stalemate</string>
+    <string name="label_outcome_draw">Draw</string>
+    <string name="label_ask_won_or_lost">You won or lost?</string>
+    <string name="label_ask_won_or_lost_sub">Result "%1$s" couldn\'t be resolved from previous games.</string>
+    <string name="action_won">Won</string>
+    <string name="action_lost">Lost</string>
 </resources>

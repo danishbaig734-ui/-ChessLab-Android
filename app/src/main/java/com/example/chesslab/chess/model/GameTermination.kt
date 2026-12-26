@@ -120,7 +120,7 @@ object TerminationResolver {
         }
 
         // 4. Result recorded without verified termination reason -> never fabricate one!
-        return if (normalizedResult in setOf("1-0", "0-1", "1/2-1/2")) {
+        return if (normalizedResult.isNotBlank() && normalizedResult != "*") {
             GameTermination.RecordedResult(normalizedResult)
         } else {
             null

@@ -33,6 +33,8 @@ data class UserSettings(
     val boardFlipped: Boolean = false,
     val reducedMotion: Boolean = false,
     val userPerspective: UserPerspective = UserPerspective.SPECTATOR,
+    val playerUsername: String = "",
+    val hasPromptedForUsername: Boolean = false,
     // Sound settings (persisted in DataStore)
     val soundMasterEnabled: Boolean = true,
     val soundMoveEnabled: Boolean = true,
@@ -67,6 +69,8 @@ class AppPreferences(
         val BOARD_FLIPPED = booleanPreferencesKey("board_flipped")
         val REDUCED_MOTION = booleanPreferencesKey("reduced_motion")
         val USER_PERSPECTIVE = stringPreferencesKey("user_perspective")
+        val PLAYER_USERNAME = stringPreferencesKey("player_username")
+        val HAS_PROMPTED_USERNAME = booleanPreferencesKey("has_prompted_username")
 
         val SOUND_MASTER = booleanPreferencesKey("sound_master")
         val SOUND_MOVE = booleanPreferencesKey("sound_move")
@@ -101,6 +105,8 @@ class AppPreferences(
             prefs[Keys.BOARD_FLIPPED] = next.boardFlipped
             prefs[Keys.REDUCED_MOTION] = next.reducedMotion
             prefs[Keys.USER_PERSPECTIVE] = next.userPerspective.name
+            prefs[Keys.PLAYER_USERNAME] = next.playerUsername.trim()
+            prefs[Keys.HAS_PROMPTED_USERNAME] = next.hasPromptedForUsername
 
             prefs[Keys.SOUND_MASTER] = next.soundMasterEnabled
             prefs[Keys.SOUND_MOVE] = next.soundMoveEnabled
@@ -129,6 +135,8 @@ class AppPreferences(
             boardFlipped = prefs[Keys.BOARD_FLIPPED] ?: false,
             reducedMotion = prefs[Keys.REDUCED_MOTION] ?: false,
             userPerspective = perspective,
+            playerUsername = prefs[Keys.PLAYER_USERNAME].orEmpty(),
+            hasPromptedForUsername = prefs[Keys.HAS_PROMPTED_USERNAME] ?: false,
             soundMasterEnabled = prefs[Keys.SOUND_MASTER] ?: true,
             soundMoveEnabled = prefs[Keys.SOUND_MOVE] ?: true,
             soundCaptureEnabled = prefs[Keys.SOUND_CAPTURE] ?: true,

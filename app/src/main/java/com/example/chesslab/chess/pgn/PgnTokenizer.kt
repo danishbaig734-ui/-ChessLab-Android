@@ -28,8 +28,9 @@ object PgnTokenizer {
     )
     private val PURE_MOVE_NUMBER_REGEX = Regex("""^(\d+)(\.+)$""")
     private val PREFIX_MOVE_NUMBER_REGEX = Regex("""^(\d+)(\.+)(.+)$""")
-    private val RESULT_TOKENS = setOf("1-0", "0-1", "1/2-1/2", "*")
-    private val RESULT_SUFFIXES = arrayOf("1/2-1/2", "1-0", "0-1")
+    private val RESULT_TOKENS = setOf("1-0", "0-1", "1/2-1/2", "½-½", "*")
+    private val SERIES_RESULT_REGEX = Regex("""^(?:\d+(?:\.5|½)?-\d+(?:\.5|½)?)$""")
+    private val RESULT_SUFFIXES = arrayOf("1/2-1/2", "½-½", "1-0", "0-1")
 
     private fun isTokenDelimiter(c: Char): Boolean = when (c) {
         '{', '}', ';', '(', ')', '$' -> true
@@ -196,7 +197,7 @@ object PgnTokenizer {
     private fun emitWordTokens(raw: String, out: ArrayList<MoveToken>) {
         if (raw.isEmpty() || raw == "..." || raw == ".") return
 
-        if (raw in RESULT_TOKENS) {
+        if (raw in RESULT_TOKENS || SERIES_RESULT_REGEX.matches(raw)) {
             out.add(MoveToken.Result(raw))
             return
         }

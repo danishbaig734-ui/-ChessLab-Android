@@ -34,6 +34,8 @@ import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -95,7 +97,10 @@ fun GameReviewSummaryScreen(
     currentEngineDepth: Int? = null,
     isAnalyzingGame: Boolean = false,
     analysisProgress: Pair<Int, Int>? = null,
-    onRestartAnalysis: (() -> Unit)? = null
+    onRestartAnalysis: (() -> Unit)? = null,
+    needsOutcomePrompt: Boolean = false,
+    resultToken: String = "*",
+    onSelectManualOutcome: (Boolean) -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
     val extras = LocalChessLabExtras.current
@@ -190,6 +195,13 @@ fun GameReviewSummaryScreen(
                     onRestartAnalysis = onRestartAnalysis
                 )
 
+                if (needsOutcomePrompt) {
+                    OutcomePromptCard(
+                        resultToken = resultToken,
+                        onSelectManualOutcome = onSelectManualOutcome
+                    )
+                }
+
                 // 2. Smooth evaluation graph across all plies (tap to jump into Board Review at that move)
                 if (summary.graphPoints.size >= 2) {
                     EvalGraphCard(
@@ -269,6 +281,74 @@ fun GameReviewSummaryScreen(
                 }
 
                 Spacer(modifier = Modifier.height(6.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun OutcomePromptCard(
+    resultToken: String,
+    onSelectManualOutcome: (Boolean) -> Unit
+) {
+    val extras = LocalChessLabExtras.current
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = extras.branchContainer.copy(alpha = 0.72f),
+        border = BorderStroke(1.2.dp, extras.branchAccent.copy(alpha = 0.65f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("summary_outcome_prompt_card")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.label_ask_won_or_lost),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = stringResource(R.string.label_ask_won_or_lost_sub, resultToken),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Button(
+                    onClick = { onSelectManualOutcome(true) },
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = extras.wonAccent,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("summary_won_button")
+                ) {
+                    Text(stringResource(R.string.action_won), fontWeight = FontWeight.Bold)
+                }
+                Button(
+                    onClick = { onSelectManualOutcome(false) },
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = extras.lostAccent,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("summary_lost_button")
+                ) {
+                    Text(stringResource(R.string.action_lost), fontWeight = FontWeight.Bold)
+                }
             }
         }
     }

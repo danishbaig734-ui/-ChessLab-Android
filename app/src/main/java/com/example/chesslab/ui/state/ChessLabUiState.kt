@@ -25,7 +25,10 @@ import com.example.chesslab.chess.model.PgnWarning
 import com.example.chesslab.chess.model.PieceColor
 import com.example.chesslab.chess.model.Position
 import com.example.chesslab.chess.model.Square
+import com.example.chesslab.chess.rules.ChessRules
 import com.example.chesslab.chess.rules.FenCodec
+import com.example.chesslab.data.GameOutcome
+import com.example.chesslab.data.GameOutcomeResolver
 import com.example.chesslab.data.SavedGameRecord
 import com.example.chesslab.data.UserSettings
 
@@ -106,8 +109,52 @@ data class ChessLabUiState(
     val analysisCacheStats: AnalysisCacheStats = AnalysisCacheStats(),
     val currentSavedGameId: String? = null,
     val analyzedDepth: Int? = null,
-    val lastAnalysisFailed: Boolean = false
+    val lastAnalysisFailed: Boolean = false,
+    val settingsLoaded: Boolean = false,
+    val showUsernameDialog: Boolean = false
 ) {
+    val shouldShowUsernameDialog: Boolean
+        get() = showUsernameDialog ||
+            (settingsLoaded && !settings.hasPromptedForUsername && settings.playerUsername.isBlank())
+
+    val activeSavedGameRecord: SavedGameRecord?
+        get() {
+            if (!hasImportedGame) return null
+            val id = currentSavedGameId
+            val existing = if (id != null) savedGames.firstOrNull { it.id == id } else null
+            if (existing != null) return existing
+            val finalStatus = game.moves.lastOrNull()?.statusAfter
+                ?: ChessRules.evaluateStatus(game.initialPosition)
+            return SavedGameRecord(
+                id = id ?: "",
+                rawPgn = game.rawPgn,
+                selectedGameIndex = selectedGameIndex,
+                white = game.headers.white.ifBlank { "White" },
+                black = game.headers.black.ifBlank { "Black" },
+                result = game.resultToken.ifBlank { "*" },
+                date = game.headers.date ?: "",
+                event = game.headers.event ?: "",
+                openingName = (mainlineOpening ?: detectedOpening)?.name,
+                moveCount = (game.moves.size + 1) / 2,
+                totalPlies = game.moves.size,
+                analyzedPlies = moveClassifications.size,
+                boardOutcome = GameOutcomeResolver.encodeBoardOutcome(finalStatus)
+            )
+        }
+
+    val currentGameOutcome: GameOutcome
+        get() {
+            val rec = activeSavedGameRecord ?: return GameOutcome.UNKNOWN
+            return GameOutcomeResolver.resolveOutcome(rec, savedGames, settings.playerUsername)
+        }
+
+    val currentNeedsManualOutcomePrompt: Boolean
+        get() {
+            if (isExploring || !hasImportedGame) return false
+            val rec = activeSavedGameRecord ?: return false
+            return GameOutcomeResolver.needsManualOutcomePrompt(rec, savedGames)
+        }
+
     val hasImportedGame: Boolean
         get() = game.rawPgn.isNotBlank() || game.moves.isNotEmpty() || game.isCustomStartPosition
 

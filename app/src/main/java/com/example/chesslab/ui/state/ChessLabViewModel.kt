@@ -30,6 +30,7 @@ import com.example.chesslab.chess.model.GameMove
 import com.example.chesslab.chess.model.GameStatus
 import com.example.chesslab.chess.model.PgnError
 import com.example.chesslab.chess.model.PgnImportResult
+import com.example.chesslab.chess.model.PieceColor
 import com.example.chesslab.chess.model.PieceType
 import com.example.chesslab.chess.model.Position
 import com.example.chesslab.chess.model.Square
@@ -41,6 +42,7 @@ import com.example.chesslab.chess.rules.ChessRules
 import com.example.chesslab.chess.rules.FenCodec
 import com.example.chesslab.data.AppPreferences
 import com.example.chesslab.data.BoardPaletteId
+import com.example.chesslab.data.GameOutcomeResolver
 import com.example.chesslab.data.IntentPgnExtractor
 import com.example.chesslab.data.IntentPgnResult
 import com.example.chesslab.data.SavedGameRecord
@@ -55,13 +57,17 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 
-class ChessLabViewModel(application: Application) : AndroidViewModel(application) {
+class ChessLabViewModel @JvmOverloads constructor(
+    application: Application,
+    private val preferences: AppPreferences = AppPreferences(application.applicationContext)
+) : AndroidViewModel(application) {
 
     internal var parseDispatcher: CoroutineDispatcher = Dispatchers.IO
     internal var soundController: ChessSoundController = ChessSoundPlayer(application.applicationContext)
@@ -79,7 +85,6 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
     internal var autoAnalyzeVariations: Boolean = true
 
     internal var savedGamesStore: SavedGamesStore = SavedGamesStore.getInstance(application.applicationContext)
-    private val preferences = AppPreferences(application.applicationContext)
     private val _uiState = MutableStateFlow(ChessLabUiState())
     val uiState: StateFlow<ChessLabUiState> = _uiState.asStateFlow()
 
@@ -110,7 +115,7 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             preferences.settingsFlow.collect { loadedSettings ->
                 if (pendingSettingsWrites == 0) {
-                    _uiState.update { it.copy(settings = loadedSettings) }
+                    _uiState.update { it.copy(settings = loadedSettings, settingsLoaded = true) }
                 }
             }
         }
@@ -187,6 +192,10 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
     private suspend fun restoreSessionIfAvailable() {
         if (sessionLoaded) return
         sessionLoaded = true
+        val initialSettings = runCatching { preferences.settingsFlow.first() }.getOrNull()
+        if (initialSettings != null && pendingSettingsWrites == 0) {
+            _uiState.update { it.copy(settings = initialSettings, settingsLoaded = true) }
+        }
         val saved = runCatching { preferences.loadSession() }.getOrNull() ?: return
         if (!kotlinx.coroutines.currentCoroutineContext().isActive) return
         if (saved.rawPgn.isNotBlank()) {
@@ -1152,6 +1161,9 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                 val termEvent = SoundEventResolver.forTermination(termination, state.settings.userPerspective)
                 if (termEvent != null) {
                     soundController.playMoveThenTerminal(moveEvent, termEvent, state.settings, isNavigation = false)
+                } else {
+                    val navEvent = if (isBrilliantMove) SoundEvent.BRILLIANT else SoundEventResolver.forMove(moveAt, state.settings)
+                    soundController.play(navEvent, state.settings, isNavigation = true)
                 }
             } else if (clamped != state.currentPly || state.isExploring) {
                 val navEvent = if (isBrilliantMove) SoundEvent.BRILLIANT else SoundEventResolver.forMove(moveAt, state.settings)
@@ -1294,6 +1306,8 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
         _uiState.update {
             ChessLabUiState(
                 settings = it.settings,
+                settingsLoaded = it.settingsLoaded,
+                savedGames = it.savedGames,
                 stockfishState = it.stockfishState,
                 stockfishConfig = it.stockfishConfig,
                 stockfishDeviceAbi = it.stockfishDeviceAbi,
@@ -1372,6 +1386,94 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
     fun toggleEvaluationBar() = updateSetting { it.copy(showEvaluationBar = !it.showEvaluationBar) }
     fun toggleReducedMotion() = updateSetting { it.copy(reducedMotion = !it.reducedMotion) }
     fun setUserPerspective(p: UserPerspective) = updateSetting { it.copy(userPerspective = p) }
+
+    fun openUsernameDialog() {
+        _uiState.update { it.copy(showUsernameDialog = true) }
+    }
+
+    fun dismissUsernameDialog() {
+        _uiState.update { it.copy(showUsernameDialog = false) }
+        updateSetting { it.copy(hasPromptedForUsername = true) }
+    }
+
+    fun savePlayerUsername(username: String) {
+        val clean = username.trim()
+        _uiState.update { it.copy(showUsernameDialog = false) }
+        updateSetting {
+            it.copy(
+                playerUsername = clean,
+                hasPromptedForUsername = true
+            )
+        }
+        val state = _uiState.value
+        if (state.hasImportedGame) {
+            applyAutoOrientationForGame(state.game, usernameOverride = clean)
+        }
+    }
+
+    fun setCurrentGameManualOutcome(userWon: Boolean) {
+        val state = _uiState.value
+        val record = state.activeSavedGameRecord ?: return
+        val id = record.id.ifBlank {
+            val raw = fullSourcePgn.ifBlank { PgnExporter.exportOriginal(state.game) }
+            SavedGamesStore.computeId(raw, state.selectedGameIndex)
+        }
+        val userSide = GameOutcomeResolver.detectUserSide(
+            white = state.game.headers.white,
+            black = state.game.headers.black,
+            username = state.settings.playerUsername
+        )
+        val outcomeToken = GameOutcomeResolver.manualOutcomeValue(userWon, userSide)
+        val enrichedRecord = record.copy(id = id, manualOutcome = outcomeToken)
+
+        _uiState.update { current ->
+            val list = current.savedGames.toMutableList()
+            val idx = list.indexOfFirst { it.id == id }
+            if (idx >= 0) {
+                list[idx] = list[idx].copy(manualOutcome = outcomeToken)
+            } else if (enrichedRecord.rawPgn.isNotBlank()) {
+                list.add(0, enrichedRecord)
+            }
+            current.copy(savedGames = list, currentSavedGameId = id)
+        }
+
+        viewModelScope.launch(analysisDispatcher) {
+            val upserted = runCatching { savedGamesStore.upsert(enrichedRecord) }.getOrNull()
+            val updated = runCatching { savedGamesStore.updateManualOutcome(id, outcomeToken) }.getOrNull()
+                ?: upserted
+                ?: return@launch
+            _uiState.update { it.copy(savedGames = updated) }
+        }
+    }
+
+    private fun applyAutoOrientationForGame(
+        game: ChessGame,
+        usernameOverride: String? = null
+    ) {
+        val currentSettings = _uiState.value.settings
+        val username = usernameOverride ?: currentSettings.playerUsername
+        val userSide = GameOutcomeResolver.detectUserSide(
+            white = game.headers.white,
+            black = game.headers.black,
+            username = username
+        ) ?: return
+        val shouldFlip = userSide == PieceColor.BLACK
+        val targetPerspective = if (userSide == PieceColor.BLACK) {
+            UserPerspective.BLACK
+        } else {
+            UserPerspective.WHITE
+        }
+        if (currentSettings.boardFlipped != shouldFlip ||
+            currentSettings.userPerspective != targetPerspective
+        ) {
+            updateSetting {
+                it.copy(
+                    boardFlipped = shouldFlip,
+                    userPerspective = targetPerspective
+                )
+            }
+        }
+    }
 
     fun toggleSoundMaster() = updateSetting { it.copy(soundMasterEnabled = !it.soundMasterEnabled) }
     fun toggleSoundMove() = updateSetting { it.copy(soundMoveEnabled = !it.soundMoveEnabled) }
@@ -2567,6 +2669,9 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                 mainlineOpening = computeMainlineOpening(next.game)
             )
         }
+        if (games.getOrNull(selectedIndex) != null) {
+            applyAutoOrientationForGame(game)
+        }
     }
 
     private fun computeActiveSavedGameId(game: ChessGame, selectedIndex: Int): String? {
@@ -2655,6 +2760,9 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
         val raw = fullSourcePgn.ifBlank { PgnExporter.exportOriginal(state.game) }
         if (raw.isBlank()) return
         val summary = state.reviewSummary
+        val finalStatus = state.game.moves.lastOrNull()?.statusAfter
+            ?: ChessRules.evaluateStatus(state.game.initialPosition)
+        val boardOutcome = GameOutcomeResolver.encodeBoardOutcome(finalStatus)
         val record = SavedGameRecord(
             id = SavedGamesStore.computeId(raw, state.selectedGameIndex),
             rawPgn = raw,
@@ -2672,7 +2780,8 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
             blackAccuracy = summary.blackAccuracy,
             whiteAcpl = summary.whiteAcpl,
             blackAcpl = summary.blackAcpl,
-            lastReviewedAtMs = System.currentTimeMillis()
+            lastReviewedAtMs = System.currentTimeMillis(),
+            boardOutcome = boardOutcome
         )
         viewModelScope.launch(analysisDispatcher) {
             val updated = runCatching { savedGamesStore.upsert(record) }.getOrNull() ?: return@launch

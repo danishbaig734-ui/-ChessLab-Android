@@ -31,7 +31,9 @@ data class SavedGameRecord(
     val whiteAcpl: Int? = null,
     val blackAcpl: Int? = null,
     val savedAtMs: Long = 0L,
-    val lastReviewedAtMs: Long = 0L
+    val lastReviewedAtMs: Long = 0L,
+    val boardOutcome: String? = null,
+    val manualOutcome: String? = null
 ) {
     val isFullyAnalyzed: Boolean
         get() = totalPlies > 0 && analyzedPlies >= totalPlies
@@ -89,7 +91,9 @@ class SavedGamesStore(
                     blackAccuracy = record.blackAccuracy ?: prev.blackAccuracy,
                     whiteAcpl = record.whiteAcpl ?: prev.whiteAcpl,
                     blackAcpl = record.blackAcpl ?: prev.blackAcpl,
-                    analyzedPlies = maxOf(record.analyzedPlies, prev.analyzedPlies)
+                    analyzedPlies = maxOf(record.analyzedPlies, prev.analyzedPlies),
+                    boardOutcome = record.boardOutcome ?: prev.boardOutcome,
+                    manualOutcome = record.manualOutcome ?: prev.manualOutcome
                 )
             } else {
                 record.copy(
@@ -107,6 +111,19 @@ class SavedGamesStore(
                 .take(MAX_SAVED_GAMES)
             writeLocked(bounded)
             bounded
+        }
+    }
+
+    suspend fun updateManualOutcome(id: String, manualOutcome: String?): List<SavedGameRecord> = mutex.withLock {
+        withContext(ioDispatcher) {
+            val list = readLocked().toMutableList()
+            val idx = list.indexOfFirst { it.id == id }
+            if (idx >= 0) {
+                list[idx] = list[idx].copy(manualOutcome = manualOutcome)
+            }
+            val sorted = list.sortedByDescending { maxOf(it.lastReviewedAtMs, it.savedAtMs) }
+            writeLocked(sorted)
+            sorted
         }
     }
 
@@ -141,7 +158,7 @@ class SavedGamesStore(
                             result = obj.optString("result", "*").ifBlank { "*" },
                             date = obj.optString("date", ""),
                             event = obj.optString("event", ""),
-                            openingName = obj.optString("openingName", "").takeIf { it.isNotBlank() },
+                            openingName = if (obj.has("openingName") && !obj.isNull("openingName")) obj.optString("openingName", "").takeIf { it.isNotBlank() } else null,
                             moveCount = obj.optInt("moveCount", 0),
                             totalPlies = obj.optInt("totalPlies", 0),
                             analyzedPlies = obj.optInt("analyzedPlies", 0),
@@ -150,7 +167,9 @@ class SavedGamesStore(
                             whiteAcpl = if (obj.has("whiteAcpl") && !obj.isNull("whiteAcpl")) obj.optInt("whiteAcpl") else null,
                             blackAcpl = if (obj.has("blackAcpl") && !obj.isNull("blackAcpl")) obj.optInt("blackAcpl") else null,
                             savedAtMs = obj.optLong("savedAtMs", 0L),
-                            lastReviewedAtMs = obj.optLong("lastReviewedAtMs", 0L)
+                            lastReviewedAtMs = obj.optLong("lastReviewedAtMs", 0L),
+                            boardOutcome = if (obj.has("boardOutcome") && !obj.isNull("boardOutcome")) obj.optString("boardOutcome", "").takeIf { it.isNotBlank() } else null,
+                            manualOutcome = if (obj.has("manualOutcome") && !obj.isNull("manualOutcome")) obj.optString("manualOutcome", "").takeIf { it.isNotBlank() } else null
                         )
                     )
                 }
@@ -181,6 +200,8 @@ class SavedGamesStore(
             obj.put("blackAcpl", rec.blackAcpl ?: JSONObject.NULL)
             obj.put("savedAtMs", rec.savedAtMs)
             obj.put("lastReviewedAtMs", rec.lastReviewedAtMs)
+            obj.put("boardOutcome", rec.boardOutcome ?: JSONObject.NULL)
+            obj.put("manualOutcome", rec.manualOutcome ?: JSONObject.NULL)
             arr.put(obj)
         }
         val tmp = File(file.parentFile, "${file.name}.tmp")

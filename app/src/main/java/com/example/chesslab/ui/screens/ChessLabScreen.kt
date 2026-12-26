@@ -84,6 +84,7 @@ import com.example.chesslab.ui.components.NavigationControlsBar
 import com.example.chesslab.ui.components.PromotionDialog
 import com.example.chesslab.ui.components.SettingsSheet
 import com.example.chesslab.ui.components.TurnStatusBar
+import com.example.chesslab.ui.components.UsernamePromptDialog
 import com.example.chesslab.ui.state.AppDestination
 import com.example.chesslab.ui.state.ChessLabUiState
 import com.example.chesslab.ui.state.ChessLabViewModel
@@ -174,6 +175,8 @@ fun ChessLabScreen(
                 onOpenSavedGame = viewModel::openSavedGame,
                 onDeleteSavedGame = viewModel::deleteSavedGame,
                 onOpenSettings = viewModel::openSettingsSheet,
+                playerUsername = state.settings.playerUsername,
+                onEditUsernameClick = viewModel::openUsernameDialog,
                 activeAnalysisGameId = state.currentSavedGameId,
                 activeAnalysisProgress = state.analysisProgress,
                 isAnalyzingGame = state.isAnalyzingGame
@@ -192,7 +195,10 @@ fun ChessLabScreen(
                 currentEngineDepth = if (state.stockfishConfig.moveTimeMs == null) state.stockfishConfig.clampedDepth else null,
                 isAnalyzingGame = state.isAnalyzingGame,
                 analysisProgress = state.analysisProgress,
-                onRestartAnalysis = { viewModel.restartGameAnalysis(openPopup = true) }
+                onRestartAnalysis = { viewModel.restartGameAnalysis(openPopup = true) },
+                needsOutcomePrompt = state.currentNeedsManualOutcomePrompt,
+                resultToken = state.game.resultToken.ifBlank { "*" },
+                onSelectManualOutcome = viewModel::setCurrentGameManualOutcome
             )
         }
 
@@ -297,6 +303,9 @@ fun ChessLabScreen(
                         blackName = state.game.headers.black,
                         perspective = state.settings.userPerspective,
                         reducedMotion = state.settings.reducedMotion,
+                        resolvedOutcome = state.currentGameOutcome,
+                        needsOutcomePrompt = state.currentNeedsManualOutcomePrompt,
+                        onSelectManualOutcome = viewModel::setCurrentGameManualOutcome,
                         onReviewGame = viewModel::dismissEndGameOverlay,
                         onRestartExploration = viewModel::restartFromEndGameOverlay,
                         onReturnToHistory = viewModel::dismissEndGameOverlay
@@ -433,7 +442,20 @@ fun ChessLabScreen(
             },
             onStopGameAnalysis = viewModel::stopGameAnalysis,
             onClearAnalysisCache = viewModel::clearAnalysisCache,
+            onEditUsername = {
+                viewModel.closeSettingsSheet()
+                viewModel.openUsernameDialog()
+            },
             onDismiss = viewModel::closeSettingsSheet
+        )
+    }
+
+    // Username entry popup (Chess.com / Lichess exact username)
+    if (state.shouldShowUsernameDialog) {
+        UsernamePromptDialog(
+            initialUsername = state.settings.playerUsername,
+            onSave = viewModel::savePlayerUsername,
+            onSkip = viewModel::dismissUsernameDialog
         )
     }
 }

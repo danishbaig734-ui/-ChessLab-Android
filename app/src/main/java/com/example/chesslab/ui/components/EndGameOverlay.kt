@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import com.example.chesslab.chess.model.GameTermination
 import com.example.chesslab.chess.model.PieceColor
 import com.example.chesslab.chess.model.UserPerspective
+import com.example.chesslab.data.GameOutcome
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.LocalChessLabExtras
 import kotlin.math.cos
@@ -96,6 +97,9 @@ fun EndGameOverlay(
     blackName: String,
     perspective: UserPerspective,
     reducedMotion: Boolean,
+    resolvedOutcome: GameOutcome = GameOutcome.UNKNOWN,
+    needsOutcomePrompt: Boolean = false,
+    onSelectManualOutcome: (Boolean) -> Unit = {},
     onReviewGame: () -> Unit,
     onRestartExploration: () -> Unit,
     onReturnToHistory: () -> Unit,
@@ -112,7 +116,7 @@ fun EndGameOverlay(
         modifier = modifier
     ) {
         val term = termination ?: return@AnimatedVisibility
-        val style = rememberOverlayStyle(term, perspective, extras)
+        val style = rememberOverlayStyle(term, perspective, resolvedOutcome, needsOutcomePrompt, extras)
 
         val animProgress = remember(term, visible, reducedMotion) { Animatable(0f) }
         LaunchedEffect(term, visible, reducedMotion) {
@@ -293,6 +297,44 @@ fun EndGameOverlay(
 
                     Spacer(modifier = Modifier.height(14.dp))
 
+                    if (needsOutcomePrompt && term is GameTermination.RecordedResult) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Button(
+                                onClick = { onSelectManualOutcome(true) },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = extras.wonAccent,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("end_game_won_button")
+                            ) {
+                                Text("Won", fontWeight = FontWeight.Bold)
+                            }
+                            Button(
+                                onClick = { onSelectManualOutcome(false) },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = extras.lostAccent,
+                                    contentColor = MaterialTheme.colorScheme.onError
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("end_game_lost_button")
+                            ) {
+                                Text("Lost", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+
                     Button(
                         onClick = onReviewGame,
                         shape = RoundedCornerShape(12.dp),
@@ -352,6 +394,8 @@ fun EndGameOverlay(
 private fun rememberOverlayStyle(
     term: GameTermination,
     perspective: UserPerspective,
+    resolvedOutcome: GameOutcome,
+    needsOutcomePrompt: Boolean,
     extras: com.example.ui.theme.ChessLabExtras
 ): OverlayStyle {
     val primary = MaterialTheme.colorScheme.primary
@@ -461,14 +505,52 @@ private fun rememberOverlayStyle(
             showNeutralRing = true,
             subduedDefeat = false
         )
-        is GameTermination.RecordedResult -> OverlayStyle(
-            title = "Result: ${term.resultToken}",
-            subtitle = term.reasonLabel,
-            accent = mutedNeutral,
-            icon = Icons.Outlined.Info,
-            showConfetti = false,
-            showNeutralRing = false,
-            subduedDefeat = false
-        )
+        is GameTermination.RecordedResult -> when {
+            needsOutcomePrompt -> OverlayStyle(
+                title = "You won or lost?",
+                subtitle = "Result \"${term.resultToken}\" couldn't be resolved from previous games.",
+                accent = extras.branchAccent,
+                icon = Icons.Outlined.Info,
+                showConfetti = false,
+                showNeutralRing = false,
+                subduedDefeat = false
+            )
+            resolvedOutcome == GameOutcome.WON -> OverlayStyle(
+                title = "YOU WIN",
+                subtitle = "Result ${term.resultToken} · ${term.reasonLabel}",
+                accent = primary,
+                icon = Icons.Outlined.EmojiEvents,
+                showConfetti = true,
+                showNeutralRing = false,
+                subduedDefeat = false
+            )
+            resolvedOutcome == GameOutcome.LOST -> OverlayStyle(
+                title = "YOU LOST",
+                subtitle = "Result ${term.resultToken} · ${term.reasonLabel}",
+                accent = extras.checkAccent,
+                icon = Icons.Outlined.Flag,
+                showConfetti = false,
+                showNeutralRing = false,
+                subduedDefeat = true
+            )
+            resolvedOutcome == GameOutcome.STALEMATE -> OverlayStyle(
+                title = "DRAW",
+                subtitle = "Result ${term.resultToken}",
+                accent = mutedNeutral,
+                icon = Icons.Outlined.Balance,
+                showConfetti = false,
+                showNeutralRing = true,
+                subduedDefeat = false
+            )
+            else -> OverlayStyle(
+                title = "Result: ${term.resultToken}",
+                subtitle = term.reasonLabel,
+                accent = mutedNeutral,
+                icon = Icons.Outlined.Info,
+                showConfetti = false,
+                showNeutralRing = false,
+                subduedDefeat = false
+            )
+        }
     }
 }

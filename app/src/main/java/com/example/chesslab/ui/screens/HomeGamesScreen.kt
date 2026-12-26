@@ -22,10 +22,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.HistoryEdu
+import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -49,6 +51,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -56,6 +60,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.chesslab.data.GameOutcome
+import com.example.chesslab.data.GameOutcomeResolver
 import com.example.chesslab.data.SavedGameRecord
 import com.example.chesslab.ui.components.PrimaryGreenButton
 import com.example.ui.theme.JetBrainsMono
@@ -71,6 +77,8 @@ fun HomeGamesScreen(
     onOpenSavedGame: (SavedGameRecord) -> Unit,
     onDeleteSavedGame: (String) -> Unit,
     onOpenSettings: () -> Unit,
+    playerUsername: String = "",
+    onEditUsernameClick: () -> Unit = {},
     activeAnalysisGameId: String? = null,
     activeAnalysisProgress: Pair<Int, Int>? = null,
     isAnalyzingGame: Boolean = false
@@ -109,6 +117,53 @@ fun HomeGamesScreen(
                     }
                 },
                 actions = {
+                    Surface(
+                        onClick = onEditUsernameClick,
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (playerUsername.isNotBlank()) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (playerUsername.isNotBlank()) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+                            } else {
+                                extras.hairlineBorder
+                            }
+                        ),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .padding(end = 4.dp)
+                            .testTag("home_username_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.PersonOutline,
+                                contentDescription = stringResource(R.string.label_player_username),
+                                tint = if (playerUsername.isNotBlank()) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = if (playerUsername.isNotBlank()) playerUsername else stringResource(R.string.label_set_username_chip),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 120.dp)
+                            )
+                        }
+                    }
                     IconButton(
                         onClick = onOpenSettings,
                         modifier = Modifier.testTag("home_settings_button")
@@ -248,8 +303,20 @@ fun HomeGamesScreen(
                     ) {
                         items(savedGames, key = { it.id }) { record ->
                             val isActiveAnalyzing = isAnalyzingGame && activeAnalysisGameId == record.id
+                            val outcome = remember(record, savedGames, playerUsername) {
+                                GameOutcomeResolver.resolveOutcome(record, savedGames, playerUsername)
+                            }
+                            val isStalemate = remember(record) {
+                                GameOutcomeResolver.isStalemateRecord(record)
+                            }
+                            val needsPrompt = remember(record, savedGames) {
+                                GameOutcomeResolver.needsManualOutcomePrompt(record, savedGames)
+                            }
                             SavedGameCard(
                                 record = record,
+                                outcome = outcome,
+                                isStalemate = isStalemate,
+                                needsOutcomePrompt = needsPrompt,
                                 isAnalyzing = isActiveAnalyzing,
                                 liveProgress = if (isActiveAnalyzing) activeAnalysisProgress else null,
                                 onClick = { onOpenSavedGame(record) },
@@ -294,6 +361,9 @@ fun HomeGamesScreen(
 @Composable
 private fun SavedGameCard(
     record: SavedGameRecord,
+    outcome: GameOutcome,
+    isStalemate: Boolean,
+    needsOutcomePrompt: Boolean,
     isAnalyzing: Boolean = false,
     liveProgress: Pair<Int, Int>? = null,
     onClick: () -> Unit,
@@ -303,10 +373,40 @@ private fun SavedGameCard(
     val effectiveDone = liveProgress?.first ?: record.analyzedPlies
     val effectiveTotal = (liveProgress?.second ?: record.totalPlies).coerceAtLeast(record.totalPlies)
     val effectiveFullyAnalyzed = !isAnalyzing && effectiveTotal > 0 && effectiveDone >= effectiveTotal
+
+    val cardBg = when (outcome) {
+        GameOutcome.WON -> extras.wonContainer
+        GameOutcome.LOST -> extras.lostContainer
+        GameOutcome.STALEMATE -> extras.drawContainer
+        GameOutcome.UNKNOWN -> MaterialTheme.colorScheme.surfaceContainer
+    }
+    val cardBorder = when (outcome) {
+        GameOutcome.WON -> extras.wonBorder
+        GameOutcome.LOST -> extras.lostBorder
+        GameOutcome.STALEMATE -> extras.drawBorder
+        GameOutcome.UNKNOWN -> extras.hairlineBorder
+    }
+    val accentColor = when (outcome) {
+        GameOutcome.WON -> extras.wonAccent
+        GameOutcome.LOST -> extras.lostAccent
+        GameOutcome.STALEMATE -> extras.drawAccent
+        GameOutcome.UNKNOWN -> null
+    }
+    val outcomeLabel = when (outcome) {
+        GameOutcome.WON -> stringResource(R.string.label_outcome_won)
+        GameOutcome.LOST -> stringResource(R.string.label_outcome_lost)
+        GameOutcome.STALEMATE -> if (isStalemate) {
+            stringResource(R.string.label_outcome_stalemate)
+        } else {
+            stringResource(R.string.label_outcome_draw)
+        }
+        GameOutcome.UNKNOWN -> if (needsOutcomePrompt) "Result?" else null
+    }
+
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(1.dp, extras.hairlineBorder),
+        color = cardBg,
+        border = BorderStroke(if (outcome != GameOutcome.UNKNOWN) 1.5.dp else 1.dp, cardBorder),
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
@@ -316,43 +416,69 @@ private fun SavedGameCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 14.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
+                .drawBehind {
+                    if (accentColor != null) {
+                        drawRect(
+                            color = accentColor,
+                            size = Size(width = 5.dp.toPx(), height = size.height)
+                        )
+                    }
+                }
+                .padding(start = if (accentColor != null) 16.dp else 14.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = accentColor?.copy(alpha = 0.18f) ?: MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = accentColor?.let { BorderStroke(1.dp, it.copy(alpha = 0.45f)) }
+                            ) {
+                                Text(
+                                    text = record.result,
+                                    fontFamily = JetBrainsMono,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = accentColor ?: MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                            if (outcomeLabel != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = accentColor?.copy(alpha = 0.20f) ?: extras.branchContainer,
+                                    modifier = Modifier.testTag(
+                                        "saved_game_outcome_${record.id}_${outcome.name.lowercase(Locale.US)}"
+                                    )
+                                ) {
+                                    Text(
+                                        text = outcomeLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = accentColor ?: extras.branchAccent,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
                             Text(
-                                text = record.result,
-                                fontFamily = JetBrainsMono,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
+                                text = "${record.white} vs ${record.black}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Text(
-                            text = "${record.white} vs ${record.black}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
 
                     val meta = buildList {
                         if (!record.openingName.isNullOrBlank()) add(record.openingName)
