@@ -34,6 +34,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.Image
 import androidx.compose.ui.res.painterResource
@@ -59,6 +60,9 @@ fun TurnStatusBar(
     evaluationScore: EngineScore? = null,
     moveFeedback: MoveFeedbackState = MoveFeedbackState.Unanalyzed,
     showMoveFeedback: Boolean = false,
+    whiteName: String? = null,
+    blackName: String? = null,
+    showMoveMeta: Boolean = true,
     onShowResultClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -72,6 +76,11 @@ fun TurnStatusBar(
         GameStatus.Active -> null
     }
 
+    val activePlayerName = when (sideToMove) {
+        PieceColor.WHITE -> whiteName?.trim().takeUnless { it.isNullOrBlank() || it == "?" } ?: stringResource(R.string.label_white)
+        PieceColor.BLACK -> blackName?.trim().takeUnless { it.isNullOrBlank() || it == "?" } ?: stringResource(R.string.label_black)
+    }
+
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -81,38 +90,53 @@ fun TurnStatusBar(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.weight(1f, fill = false)
         ) {
             Box(
                 modifier = Modifier
-                    .size(11.dp)
+                    .size(12.dp)
                     .clip(CircleShape)
-                    .background(if (sideToMove == PieceColor.WHITE) Color(0xFFF3F3EC) else Color(0xFF1F2326))
-                    .border(1.dp, Color(0xFF757E78), CircleShape)
+                    .background(if (sideToMove == PieceColor.WHITE) Color(0xFFF3F3EC) else Color(0xFF1A1E22))
+                    .border(
+                        1.dp,
+                        if (sideToMove == PieceColor.WHITE) Color(0xFF6B7278) else Color(0xFF8C949B),
+                        CircleShape
+                    )
+                    .testTag("turn_side_dot")
             )
             Text(
-                text = if (sideToMove == PieceColor.WHITE) {
-                    stringResource(R.string.label_white_to_move)
+                text = if (showMoveMeta) {
+                    if (sideToMove == PieceColor.WHITE) {
+                        stringResource(R.string.label_white_to_move)
+                    } else {
+                        stringResource(R.string.label_black_to_move)
+                    }
                 } else {
-                    stringResource(R.string.label_black_to_move)
+                    stringResource(R.string.label_player_move, activePlayerName)
                 },
                 style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onBackground
+                fontWeight = if (showMoveMeta) FontWeight.Normal else FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.testTag("turn_player_label")
             )
-            Surface(
-                shape = RoundedCornerShape(6.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer
-            ) {
-                Text(
-                    text = "Move $fullMoveNumber",
-                    fontFamily = JetBrainsMono,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                )
-            }
+            if (showMoveMeta) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer
+                ) {
+                    Text(
+                        text = "Move $fullMoveNumber",
+                        fontFamily = JetBrainsMono,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                    )
+                }
 
-            when {
+                when {
                 moveFeedback is MoveFeedbackState.Analyzing -> {
                     Surface(
                         shape = RoundedCornerShape(6.dp),
@@ -210,6 +234,7 @@ fun TurnStatusBar(
                         }
                     }
                 }
+            }
             }
         }
 

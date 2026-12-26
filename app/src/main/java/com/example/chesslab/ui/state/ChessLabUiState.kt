@@ -103,7 +103,8 @@ data class ChessLabUiState(
     val mainlineAnalysisState: MainlineAnalysisState = MainlineAnalysisState.Idle,
     val analysisCacheStats: AnalysisCacheStats = AnalysisCacheStats(),
     val currentSavedGameId: String? = null,
-    val analyzedDepth: Int? = null
+    val analyzedDepth: Int? = null,
+    val lastAnalysisFailed: Boolean = false
 ) {
     val hasImportedGame: Boolean
         get() = game.rawPgn.isNotBlank() || game.moves.isNotEmpty() || game.isCustomStartPosition

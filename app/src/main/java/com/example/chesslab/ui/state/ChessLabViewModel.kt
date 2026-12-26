@@ -46,6 +46,7 @@ import com.example.chesslab.data.IntentPgnResult
 import com.example.chesslab.data.SavedGameRecord
 import com.example.chesslab.data.SavedGamesStore
 import com.example.chesslab.data.SavedSession
+import com.example.chesslab.notifications.AnalysisNotificationHelper
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -373,8 +374,12 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
     fun startBoardReview(targetPly: Int = 0) {
         if (!_uiState.value.hasImportedGame) return
         val clamped = targetPly.coerceIn(0, _uiState.value.game.moves.size)
+        val alreadyAtTarget = !_uiState.value.isExploring && _uiState.value.currentPly == clamped
         _uiState.update { it.copy(currentDestination = AppDestination.BOARD_REVIEW) }
         goToMainlinePly(clamped, keepBranch = false)
+        if (alreadyAtTarget && clamped > 0 && _uiState.value.moveClassifications[clamped] == MoveClassification.BRILLIANT) {
+            soundController.play(SoundEvent.BRILLIANT, _uiState.value.settings, isNavigation = true)
+        }
     }
 
     fun cancelImportAnalysis() {
@@ -438,6 +443,7 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                     analysisProgress = null,
                     mainlineAnalysisState = MainlineAnalysisState.Idle,
                     analyzedDepth = null,
+                    lastAnalysisFailed = false,
                     currentDestination = AppDestination.GAME_SUMMARY
                 )
             }
@@ -505,6 +511,7 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                             analysisProgress = null,
                             mainlineAnalysisState = MainlineAnalysisState.Idle,
                             analyzedDepth = null,
+                            lastAnalysisFailed = false,
                             importFlowState = if (result.games.size > 1 || firstGame.moves.isEmpty()) {
                                 ImportFlowState.Idle
                             } else {
@@ -639,7 +646,8 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                             isAnalyzingGame = false,
                             analysisProgress = null,
                             mainlineAnalysisState = MainlineAnalysisState.Idle,
-                            analyzedDepth = null
+                            analyzedDepth = null,
+                            lastAnalysisFailed = false
                         )
                     }
                     val firstGame = result.games.first()
@@ -751,7 +759,8 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                 isAnalyzingGame = false,
                 analysisProgress = null,
                 mainlineAnalysisState = MainlineAnalysisState.Idle,
-                analyzedDepth = null
+                analyzedDepth = null,
+                lastAnalysisFailed = false
             )
         }
         applyLoadedGameState(
@@ -1122,24 +1131,26 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
 
         // Play audio strictly respecting historical navigation vs manual move rules
         lastIllegalAttemptKey = null
+        val isBrilliantMove = clamped > 0 && state.moveClassifications[clamped] == MoveClassification.BRILLIANT
         if (isManualMove && moveAt != null) {
             if (termination != null && isFirstTimeTerminal) {
-                val moveEvent = SoundEventResolver.moveSoundForSide(moveAt.side, state.settings)
+                val moveEvent = if (isBrilliantMove) SoundEvent.BRILLIANT else SoundEventResolver.moveSoundForSide(moveAt.side, state.settings)
                 val termEvent = SoundEventResolver.forTermination(termination, state.settings.userPerspective)
                     ?: SoundEventResolver.forMove(moveAt, state.settings)
                 soundController.playMoveThenTerminal(moveEvent, termEvent, state.settings, isNavigation = false)
             } else {
-                soundController.play(SoundEventResolver.forMove(moveAt, state.settings), state.settings, isNavigation = false)
+                val event = if (isBrilliantMove) SoundEvent.BRILLIANT else SoundEventResolver.forMove(moveAt, state.settings)
+                soundController.play(event, state.settings, isNavigation = false)
             }
         } else if (moveAt != null) {
             if (isFirstTimeTerminal && termination != null) {
-                val moveEvent = SoundEventResolver.moveSoundForSide(moveAt.side, state.settings)
+                val moveEvent = if (isBrilliantMove) SoundEvent.BRILLIANT else SoundEventResolver.moveSoundForSide(moveAt.side, state.settings)
                 val termEvent = SoundEventResolver.forTermination(termination, state.settings.userPerspective)
                 if (termEvent != null) {
                     soundController.playMoveThenTerminal(moveEvent, termEvent, state.settings, isNavigation = false)
                 }
             } else if (clamped != state.currentPly || state.isExploring) {
-                val navEvent = SoundEventResolver.forMove(moveAt, state.settings)
+                val navEvent = if (isBrilliantMove) SoundEvent.BRILLIANT else SoundEventResolver.forMove(moveAt, state.settings)
                 soundController.play(navEvent, state.settings, isNavigation = true)
             }
         }
@@ -1223,23 +1234,26 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
         }
 
         lastIllegalAttemptKey = null
+        val isBrilliantBranchMove = _uiState.value.lastMoveClassification == MoveClassification.BRILLIANT
         if (isManualMove) {
             if (termination != null && isFirstTimeTerminal) {
-                val moveEvent = SoundEventResolver.moveSoundForSide(move.side, state.settings)
+                val moveEvent = if (isBrilliantBranchMove) SoundEvent.BRILLIANT else SoundEventResolver.moveSoundForSide(move.side, state.settings)
                 val termEvent = SoundEventResolver.forTermination(termination, state.settings.userPerspective)
                     ?: SoundEventResolver.forMove(move, state.settings)
                 soundController.playMoveThenTerminal(moveEvent, termEvent, state.settings, isNavigation = false)
             } else {
-                soundController.play(SoundEventResolver.forMove(move, state.settings), state.settings, isNavigation = false)
+                val event = if (isBrilliantBranchMove) SoundEvent.BRILLIANT else SoundEventResolver.forMove(move, state.settings)
+                soundController.play(event, state.settings, isNavigation = false)
             }
         } else if (isFirstTimeTerminal && termination != null) {
-            val moveEvent = SoundEventResolver.moveSoundForSide(move.side, state.settings)
+            val moveEvent = if (isBrilliantBranchMove) SoundEvent.BRILLIANT else SoundEventResolver.moveSoundForSide(move.side, state.settings)
             val termEvent = SoundEventResolver.forTermination(termination, state.settings.userPerspective)
             if (termEvent != null) {
                 soundController.playMoveThenTerminal(moveEvent, termEvent, state.settings, isNavigation = false)
             }
         } else {
-            soundController.play(SoundEventResolver.forMove(move, state.settings), state.settings, isNavigation = true)
+            val navEvent = if (isBrilliantBranchMove) SoundEvent.BRILLIANT else SoundEventResolver.forMove(move, state.settings)
+            soundController.play(navEvent, state.settings, isNavigation = true)
         }
         triggerVariationAnalysis(branch, clamped, triggerEngineOnMiss = true)
         persistSession()
@@ -1606,6 +1620,7 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
         val done = (state.analysisProgress?.first ?: state.moveClassifications.size).coerceIn(0, total)
         analysisJob?.cancel()
         stockfishManager.uciEngine.stop()
+        AnalysisNotificationHelper.cancel(getApplication<Application>().applicationContext)
         _uiState.update {
             it.copy(
                 isAnalyzingGame = false,
@@ -1641,7 +1656,8 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                     mainlineAnalysisState = MainlineAnalysisState.Idle,
                     isAnalyzingGame = false,
                     analysisProgress = null,
-                    analyzedDepth = null
+                    analyzedDepth = null,
+                    lastAnalysisFailed = false
                 )
             }
             showMessage("Analysis cache cleared")
@@ -1804,6 +1820,7 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                     if (it.game.id != gameId) it else it.copy(
                         isAnalyzingGame = false,
                         analysisProgress = null,
+                        lastAnalysisFailed = false,
                         mainlineAnalysisState = MainlineAnalysisState.Completed(total),
                         importFlowState = if (driveImportPopup) ImportFlowState.Idle else it.importFlowState,
                         currentDestination = if (driveImportPopup && openSummaryOnAnalysisComplete) {
@@ -1827,6 +1844,7 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                     if (it.game.id != gameId) it else it.copy(
                         isAnalyzingGame = false,
                         analysisProgress = null,
+                        lastAnalysisFailed = popupError || (displayedDone < total && !engineAvailable && showEngineError),
                         mainlineAnalysisState = when {
                             displayedDone >= total -> MainlineAnalysisState.Completed(total)
                             displayedDone > 0 -> MainlineAnalysisState.Cancelled(displayedDone, total)
@@ -1857,6 +1875,16 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
             var failedMessage: String? = null
             val freshDepth = if (evalConfig.moveTimeMs == null) evalConfig.clampedDepth else null
 
+            var lastNotificationMs = 0L
+            val appContext = getApplication<Application>().applicationContext
+            AnalysisNotificationHelper.showProgress(
+                context = appContext,
+                matchup = matchup,
+                completed = completedSoFar,
+                total = total
+            )
+            lastNotificationMs = System.currentTimeMillis()
+
             _uiState.update {
                 val nextSaved = updateSavedGameProgressInMemory(
                     list = it.savedGames,
@@ -1867,6 +1895,7 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                 it.copy(
                     isAnalyzingGame = true,
                     analysisProgress = completedSoFar to total,
+                    lastAnalysisFailed = false,
                     mainlineAnalysisState = MainlineAnalysisState.Running(completedSoFar, total),
                     savedGames = nextSaved,
                     importFlowState = if (driveImportPopup) {
@@ -1975,6 +2004,29 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                                         }
                                     )
                                 }
+                                val latestState = _uiState.value
+                                if (res.classification == MoveClassification.BRILLIANT &&
+                                    latestState.game.id == gameId &&
+                                    !latestState.isExploring &&
+                                    latestState.currentPly == ply &&
+                                    latestState.currentDestination == AppDestination.BOARD_REVIEW
+                                ) {
+                                    soundController.play(
+                                        SoundEvent.BRILLIANT,
+                                        latestState.settings,
+                                        isNavigation = false
+                                    )
+                                }
+                                val nowMs = System.currentTimeMillis()
+                                if (completedSoFar >= total || nowMs - lastNotificationMs >= 300L) {
+                                    lastNotificationMs = nowMs
+                                    AnalysisNotificationHelper.showProgress(
+                                        context = appContext,
+                                        matchup = matchup,
+                                        completed = completedSoFar,
+                                        total = total
+                                    )
+                                }
                                 if (pliesSincePersist >= 4) {
                                     pliesSincePersist = 0
                                     persistSavedGameSnapshot()
@@ -2011,8 +2063,17 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
             } finally {
                 val finalDone = completedPlies.size.coerceAtMost(total)
                 val uiDone = _uiState.value.moveClassifications.size.coerceAtMost(total)
+                val didCompleteAll = finishedCleanly || finalDone >= total || uiDone >= total
+                val didFail = !didCompleteAll && failedMessage != null
                 val didCompletePopup = driveImportPopup && (finishedCleanly || finalDone >= total)
                 val didFailPopup = driveImportPopup && !didCompletePopup && failedMessage != null
+                if (didCompleteAll) {
+                    AnalysisNotificationHelper.showCompleted(appContext, matchup, total)
+                } else if (didFail) {
+                    AnalysisNotificationHelper.showFailed(appContext, matchup, failedMessage)
+                } else {
+                    AnalysisNotificationHelper.cancel(appContext)
+                }
                 _uiState.update { current ->
                     if (current.game.id != gameId) {
                         current.copy(isAnalyzingGame = false, analysisProgress = null)
@@ -2020,6 +2081,7 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                         current.copy(
                             isAnalyzingGame = false,
                             analysisProgress = null,
+                            lastAnalysisFailed = didFail,
                             analyzedDepth = if (finishedCleanly && freshDepth != null) freshDepth else current.analyzedDepth,
                             mainlineAnalysisState = when {
                                 finishedCleanly || finalDone >= total -> MainlineAnalysisState.Completed(total)

@@ -1,19 +1,22 @@
 package com.example.chesslab.ui.screens
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -27,30 +30,24 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -90,7 +87,6 @@ import com.example.chesslab.ui.state.AppDestination
 import com.example.chesslab.ui.state.ChessLabUiState
 import com.example.chesslab.ui.state.ChessLabViewModel
 import com.example.chesslab.ui.state.ImportFlowState
-import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.LocalChessLabExtras
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -104,6 +100,25 @@ fun ChessLabScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
 
     var pendingExportContent by remember { mutableStateOf<String?>(null) }
+    var notificationPermissionRequested by remember { mutableStateOf(false) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { /* If denied, notifications gracefully stay muted */ }
+
+    LaunchedEffect(state.isAnalyzingGame) {
+        if (state.isAnalyzingGame &&
+            !notificationPermissionRequested &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionRequested = true
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
 
     // Pause and suppress audio whenever app goes to background
     DisposableEffect(lifecycleOwner, viewModel) {
@@ -226,30 +241,14 @@ fun ChessLabScreen(
                             }
                         },
                         actions = {
-                            FilledTonalButton(
-                                onClick = viewModel::openImportDialog,
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                colors = ButtonDefaults.filledTonalButtonColors(
-                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                ),
-                                modifier = Modifier
-                                    .padding(end = 4.dp)
-                                    .testTag("top_import_pgn_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.FileUpload,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = stringResource(R.string.action_import_pgn),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    maxLines = 1
-                                )
-                            }
+                            RedoAnalysisIconButton(
+                                analysisState = state.mainlineAnalysisState,
+                                isAnalyzing = state.isAnalyzingGame,
+                                lastAnalysisFailed = state.lastAnalysisFailed,
+                                hasMoves = state.game.moves.isNotEmpty(),
+                                onRedo = { viewModel.restartGameAnalysis(openPopup = false) },
+                                onStop = viewModel::stopGameAnalysis
+                            )
 
                             IconButton(
                                 onClick = viewModel::openSettingsSheet,
@@ -483,17 +482,10 @@ private fun CompactPhoneLayout(
             evaluationScore = state.lastEvaluationScore,
             moveFeedback = state.currentMoveFeedback,
             showMoveFeedback = state.lastAppliedMove != null,
+            whiteName = state.game.headers.white,
+            blackName = state.game.headers.black,
+            showMoveMeta = false,
             onShowResultClick = viewModel::reopenEndGameOverlay,
-            modifier = Modifier.widthIn(max = 560.dp)
-        )
-
-        AnalysisStatusBanner(
-            analysisState = state.mainlineAnalysisState,
-            analyzedDepth = state.analyzedDepth,
-            currentEngineDepth = if (state.stockfishConfig.moveTimeMs == null) state.stockfishConfig.clampedDepth else null,
-            onCancel = viewModel::stopGameAnalysis,
-            onResume = viewModel::analyzeGame,
-            onRestart = { viewModel.restartGameAnalysis(openPopup = false) },
             modifier = Modifier.widthIn(max = 560.dp)
         )
 
@@ -596,16 +588,10 @@ private fun WideAnalysisLayout(
                 evaluationScore = state.lastEvaluationScore,
                 moveFeedback = state.currentMoveFeedback,
                 showMoveFeedback = state.lastAppliedMove != null,
+                whiteName = state.game.headers.white,
+                blackName = state.game.headers.black,
+                showMoveMeta = false,
                 onShowResultClick = viewModel::reopenEndGameOverlay
-            )
-
-            AnalysisStatusBanner(
-                analysisState = state.mainlineAnalysisState,
-                analyzedDepth = state.analyzedDepth,
-                currentEngineDepth = if (state.stockfishConfig.moveTimeMs == null) state.stockfishConfig.clampedDepth else null,
-                onCancel = viewModel::stopGameAnalysis,
-                onResume = viewModel::analyzeGame,
-                onRestart = { viewModel.restartGameAnalysis(openPopup = false) }
             )
 
             MoveHistoryPanel(
@@ -718,159 +704,69 @@ private fun BoardWithEvalBar(
 }
 
 @Composable
-private fun AnalysisStatusBanner(
+private fun RedoAnalysisIconButton(
     analysisState: MainlineAnalysisState,
-    onCancel: () -> Unit,
-    onResume: () -> Unit,
-    analyzedDepth: Int? = null,
-    currentEngineDepth: Int? = null,
-    onRestart: (() -> Unit)? = null,
+    isAnalyzing: Boolean,
+    lastAnalysisFailed: Boolean,
+    hasMoves: Boolean,
+    onRedo: () -> Unit,
+    onStop: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    if (analysisState is MainlineAnalysisState.Idle) return
-    val extras = LocalChessLabExtras.current
+    val isRunning = isAnalyzing || analysisState is MainlineAnalysisState.Running
+    val isSuccess = !isRunning && !lastAnalysisFailed && analysisState is MainlineAnalysisState.Completed
+    val isFailure = !isRunning && (lastAnalysisFailed || analysisState is MainlineAnalysisState.Cancelled)
 
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("analysis_status_banner"),
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(1.dp, extras.hairlineBorder)
+    val containerColor = when {
+        isSuccess -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+        isFailure -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f)
+        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    val borderColor = when {
+        isSuccess -> MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+        isFailure -> MaterialTheme.colorScheme.error.copy(alpha = 0.65f)
+        else -> LocalChessLabExtras.current.hairlineBorder
+    }
+    val iconTint = when {
+        isSuccess -> MaterialTheme.colorScheme.primary
+        isFailure -> MaterialTheme.colorScheme.error
+        isRunning -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val contentDescription = when {
+        isRunning -> stringResource(R.string.action_stop_analysis)
+        isSuccess -> stringResource(R.string.action_redo_analysis_success)
+        isFailure -> stringResource(R.string.action_redo_analysis_failed)
+        else -> stringResource(R.string.action_redo_analysis)
+    }
+
+    IconButton(
+        onClick = { if (isRunning) onStop() else onRedo() },
+        enabled = isRunning || hasMoves,
+        modifier = modifier.testTag("redo_analysis_button")
     ) {
-        when (analysisState) {
-            is MainlineAnalysisState.Running -> {
-                val fraction = if (analysisState.total > 0) {
-                    (analysisState.completed.toFloat() / analysisState.total.toFloat()).coerceIn(0f, 1f)
-                } else 0f
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "Analyzing ${analysisState.completed}/${analysisState.total}…",
-                            fontFamily = JetBrainsMono,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.testTag("analysis_progress_text")
-                        )
-                        TextButton(
-                            onClick = onCancel,
-                            modifier = Modifier.testTag("cancel_analysis_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Close,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(stringResource(R.string.action_cancel))
-                        }
-                    }
-                    LinearProgressIndicator(
-                        progress = { fraction },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(end = 8.dp)
+        Surface(
+            shape = CircleShape,
+            color = containerColor,
+            border = BorderStroke(1.dp, borderColor),
+            modifier = Modifier.size(34.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                if (isRunning) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = iconTint
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Outlined.Refresh,
+                        contentDescription = contentDescription,
+                        tint = iconTint,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
-            is MainlineAnalysisState.Cancelled -> {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "Analysis paused (${analysisState.completed}/${analysisState.total})",
-                        fontFamily = JetBrainsMono,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.testTag("analysis_paused_text")
-                    )
-                    TextButton(
-                        onClick = onResume,
-                        modifier = Modifier.testTag("resume_analysis_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.PlayArrow,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Resume")
-                    }
-                }
-            }
-            is MainlineAnalysisState.Completed -> {
-                val depthChanged = analyzedDepth != null &&
-                    currentEngineDepth != null &&
-                    analyzedDepth != currentEngineDepth
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.CheckCircle,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Text(
-                            text = if (depthChanged) {
-                                "Analyzed ${analysisState.total}/${analysisState.total} (D$analyzedDepth)"
-                            } else {
-                                "Analyzed ${analysisState.total}/${analysisState.total} moves"
-                            },
-                            fontFamily = JetBrainsMono,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.testTag("analysis_completed_badge")
-                        )
-                    }
-                    if (onRestart != null) {
-                        TextButton(
-                            onClick = onRestart,
-                            modifier = Modifier.testTag("restart_analysis_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Refresh,
-                                contentDescription = null,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = if (depthChanged && currentEngineDepth != null) {
-                                    "Re-analyze (D$currentEngineDepth)"
-                                } else {
-                                    "Re-analyze"
-                                },
-                                style = MaterialTheme.typography.labelMedium
-                            )
-                        }
-                    }
-                }
-            }
-            MainlineAnalysisState.Idle -> Unit
         }
     }
 }

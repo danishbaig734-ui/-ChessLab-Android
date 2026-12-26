@@ -143,9 +143,9 @@ class StockfishIntegrationTest {
             assertTrue("Expected VectorDrawable for $c", drawable is VectorDrawable)
         }
         val brilliantResId = ChessSoundPlayer.RAW_RESOURCE_MAP[SoundEvent.BRILLIANT]
-        assertEquals(R.raw.move_check, brilliantResId)
+        assertEquals(R.raw.brilliant, brilliantResId)
         context.resources.openRawResource(brilliantResId!!).use {
-            assertTrue("brilliant fallback sound must be non-empty", it.readBytes().isNotEmpty())
+            assertTrue("brilliant sound must be non-empty", it.readBytes().isNotEmpty())
         }
     }
 
