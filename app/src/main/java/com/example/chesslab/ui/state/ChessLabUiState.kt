@@ -8,6 +8,7 @@ import com.example.chesslab.chess.analysis.GameReviewSummaryBuilder
 import com.example.chesslab.chess.analysis.MoveClassification
 import com.example.chesslab.chess.analysis.MoveClassifier
 import com.example.chesslab.chess.analysis.OpeningInfo
+import com.example.chesslab.chess.analysis.PrincipalVariation
 import com.example.chesslab.chess.analysis.cache.AnalysisCacheStats
 import com.example.chesslab.chess.analysis.cache.MainlineAnalysisState
 import com.example.chesslab.chess.analysis.cache.MoveFeedbackState
@@ -91,6 +92,7 @@ data class ChessLabUiState(
     val moveClassifications: Map<Int, MoveClassification> = emptyMap(),
     val moveEvaluationScores: Map<Int, EngineScore> = emptyMap(),
     val fenEvaluationScores: Map<String, EngineScore> = emptyMap(),
+    val fenPrincipalVariations: Map<String, List<PrincipalVariation>> = emptyMap(),
     val moveAccuracies: Map<Int, Double> = emptyMap(),
     val variationFeedbacks: Map<String, MoveFeedbackState> = emptyMap(),
     val lastMoveClassification: MoveClassification? = null,
@@ -154,6 +156,9 @@ data class ChessLabUiState(
         get() = MoveClassifier.averageAccuracy(
             game.moves.filter { it.side == PieceColor.BLACK }.mapNotNull { moveAccuracies[it.ply] }
         )
+
+    val currentPrincipalVariations: List<PrincipalVariation>
+        get() = fenPrincipalVariations[FenCodec.toNormalizedPositionKey(currentPosition)] ?: emptyList()
 
     val evalState: EvalState
         get() {

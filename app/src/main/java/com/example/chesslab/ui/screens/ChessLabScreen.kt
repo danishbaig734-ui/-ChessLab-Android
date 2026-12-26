@@ -74,6 +74,7 @@ import com.example.R
 import com.example.chesslab.chess.analysis.cache.MainlineAnalysisState
 import com.example.chesslab.ui.components.ChessBoard
 import com.example.chesslab.ui.components.EndGameOverlay
+import com.example.chesslab.ui.components.EngineLinesPanel
 import com.example.chesslab.ui.components.EvaluationBar
 import com.example.chesslab.ui.components.GameInfoCard
 import com.example.chesslab.ui.components.ImportAnalysisDialog
@@ -527,6 +528,12 @@ private fun CompactPhoneLayout(
             detectedOpening = state.detectedOpening,
             modifier = Modifier.widthIn(max = 560.dp)
         )
+
+        EngineLinesPanel(
+            position = state.currentPosition,
+            principalVariations = state.currentPrincipalVariations,
+            modifier = Modifier.widthIn(max = 560.dp)
+        )
     }
 }
 
@@ -610,6 +617,11 @@ private fun WideAnalysisLayout(
                 variationFeedbacks = state.variationFeedbacks,
                 detectedOpening = state.detectedOpening,
                 modifier = Modifier.weight(1f)
+            )
+
+            EngineLinesPanel(
+                position = state.currentPosition,
+                principalVariations = state.currentPrincipalVariations
             )
 
             NavigationControlsBar(

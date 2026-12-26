@@ -96,4 +96,6 @@
     <string name="notification_analysis_complete_title">Analysis complete</string>
     <string name="notification_analysis_complete_body">%1$s · %2$d/%3$d moves analyzed</string>
     <string name="notification_analysis_failed_title">Analysis failed</string>
+    <string name="label_engine_lines">Top Engine Lines</string>
+    <string name="label_multipv_count">MultiPV %1$d</string>
 </resources>

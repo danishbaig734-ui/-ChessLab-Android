@@ -102,12 +102,16 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
     // Prevent replaying the illegal sound repeatedly for the exact same illegal attempt on the same position
     private var lastIllegalAttemptKey: String? = null
 
+    private var pendingSettingsWrites = 0
+
     init {
         attachAnalysisCache(analysisCache)
         attachStockfishManager(stockfishManager)
         viewModelScope.launch {
             preferences.settingsFlow.collect { loadedSettings ->
-                _uiState.update { it.copy(settings = loadedSettings) }
+                if (pendingSettingsWrites == 0) {
+                    _uiState.update { it.copy(settings = loadedSettings) }
+                }
             }
         }
         viewModelScope.launch {
@@ -1494,13 +1498,22 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
         analysisJob = viewModelScope.launch(analysisDispatcher) {
             OpeningBook.initialize(getApplication<Application>().applicationContext, parseDispatcher)
             refreshDetectedOpening()
+            val prevOppClass = if (isMainlineMove && movePly > 1) {
+                state.moveClassifications[movePly - 1]
+            } else null
+            val prevMainMove = if (isMainlineMove && movePly > 1) {
+                state.game.moveAtPly(movePly - 1)?.move
+            } else null
             val evalResult = stockfishManager.evaluateMove(
                 positionBefore = posBefore,
                 positionAfter = posAfter,
                 playedMoveUci = moveUci,
                 mover = mover,
                 legalMovesBeforeCount = legalBeforeCount,
-                plyNumber = movePly
+                plyNumber = movePly,
+                previousOpponentClassification = prevOppClass,
+                previousMoveToSquare = prevMainMove?.to,
+                previousMoveWasCapture = prevMainMove?.isCapture == true
             )
             evalResult.fold(
                 onSuccess = { res ->
@@ -1533,6 +1546,13 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                         if (res.scoreAfter != null) {
                             updatedFenMap = updatedFenMap + (afterNorm to res.scoreAfter)
                         }
+                        var updatedFenPvs = current.fenPrincipalVariations
+                        if (res.principalVariationsBefore.isNotEmpty()) {
+                            updatedFenPvs = updatedFenPvs + (beforeNorm to res.principalVariationsBefore)
+                        }
+                        if (res.principalVariationsAfter.isNotEmpty()) {
+                            updatedFenPvs = updatedFenPvs + (afterNorm to res.principalVariationsAfter)
+                        }
                         val updatedAccMap = if (isMainlineMove && res.accuracy != null) {
                             current.moveAccuracies + (movePly to res.accuracy)
                         } else {
@@ -1550,6 +1570,7 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                             moveClassifications = updatedClassMap,
                             moveEvaluationScores = updatedEvalMap,
                             fenEvaluationScores = updatedFenMap,
+                            fenPrincipalVariations = updatedFenPvs,
                             moveAccuracies = updatedAccMap,
                             variationFeedbacks = updatedVarFeedbacks,
                             lastMoveClassification = if (viewingAfter) res.classification else current.lastMoveClassification,
@@ -1648,6 +1669,7 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                     moveClassifications = emptyMap(),
                     moveEvaluationScores = emptyMap(),
                     fenEvaluationScores = emptyMap(),
+                    fenPrincipalVariations = emptyMap(),
                     moveAccuracies = emptyMap(),
                     variationFeedbacks = emptyMap(),
                     lastMoveClassification = null,
@@ -1691,7 +1713,7 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
 
         analysisJob = viewModelScope.launch(analysisDispatcher) {
             val evalConfig = _uiState.value.stockfishConfig.let {
-                it.copy(multiPv = it.clampedMultiPv.coerceAtLeast(2))
+                it.copy(multiPv = it.clampedMultiPv.coerceAtLeast(3))
             }
 
             // Phase 1: Hydrate strictly from persistent AnalysisCache (zero Stockfish calls).
@@ -1701,6 +1723,7 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
             val hydratedClassMap = LinkedHashMap<Int, MoveClassification>()
             val hydratedMoveScores = LinkedHashMap<Int, EngineScore>()
             val hydratedFenScores = LinkedHashMap<String, EngineScore>()
+            val hydratedFenPvs = LinkedHashMap<String, List<com.example.chesslab.chess.analysis.PrincipalVariation>>()
             val hydratedAccMap = LinkedHashMap<Int, Double>()
             val exactCachePlies = HashSet<Int>()
             val hydratedDepths = mutableListOf<Int>()
@@ -1711,6 +1734,9 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
             if (cached0 != null) {
                 hydratedMoveScores[0] = cached0.scoreWhitePov
                 hydratedFenScores[initNorm] = cached0.scoreWhitePov
+                if (cached0.principalVariations.isNotEmpty()) {
+                    hydratedFenPvs[initNorm] = cached0.principalVariations
+                }
             }
 
             var posBefore = gameSnapshot.initialPosition
@@ -1731,6 +1757,9 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                 if (displayPosEval != null) {
                     hydratedMoveScores[ply] = displayPosEval.scoreWhitePov
                     hydratedFenScores[afterNorm] = displayPosEval.scoreWhitePov
+                    if (displayPosEval.principalVariations.isNotEmpty()) {
+                        hydratedFenPvs[afterNorm] = displayPosEval.principalVariations
+                    }
                 } else if (isTerminalAfter) {
                     val terminalScore = if (ChessRules.isInCheck(afterPos, afterPos.sideToMove)) {
                         EngineScore.MateIn(0)
@@ -1778,6 +1807,7 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                     val mergedClass = current.moveClassifications + hydratedClassMap
                     val mergedMoveEval = current.moveEvaluationScores + hydratedMoveScores
                     val mergedFenEval = current.fenEvaluationScores + hydratedFenScores
+                    val mergedFenPvs = current.fenPrincipalVariations + hydratedFenPvs
                     val mergedAcc = current.moveAccuracies + hydratedAccMap
                     val nextDepth = hydratedMinDepth ?: current.analyzedDepth
 
@@ -1786,6 +1816,7 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                             moveClassifications = mergedClass,
                             moveEvaluationScores = mergedMoveEval,
                             fenEvaluationScores = mergedFenEval,
+                            fenPrincipalVariations = mergedFenPvs,
                             moveAccuracies = mergedAcc,
                             analyzedDepth = nextDepth
                         )
@@ -1804,6 +1835,7 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                             moveClassifications = mergedClass,
                             moveEvaluationScores = mergedMoveEval,
                             fenEvaluationScores = mergedFenEval,
+                            fenPrincipalVariations = mergedFenPvs,
                             moveAccuracies = mergedAcc,
                             lastMoveClassification = activeClass,
                             lastEvaluationScore = activeEval,
@@ -1920,6 +1952,8 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
 
                 var iterPosBefore = gameSnapshot.initialPosition
                 var pliesSincePersist = 0
+                var previousMoveClassification: MoveClassification? = null
+                var previousMainlineMove: GameMove? = null
                 for (gameMove in moves) {
                     while (activeVariationRequests.get() > 0 && isActive) {
                         delay(25)
@@ -1937,11 +1971,15 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                             mover = gameMove.side,
                             legalMovesBeforeCount = legalBeforeCount,
                             plyNumber = ply,
-                            bypassCache = forceReanalyze
+                            bypassCache = forceReanalyze,
+                            previousOpponentClassification = previousMoveClassification,
+                            previousMoveToSquare = previousMainlineMove?.move?.to,
+                            previousMoveWasCapture = previousMainlineMove?.move?.isCapture == true
                         )
                         if (!isActive || _uiState.value.game.id != gameId) break
                         evalResult.fold(
                             onSuccess = { res ->
+                                previousMoveClassification = res.classification
                                 val beforeNorm = FenCodec.toNormalizedPositionKey(iterPosBefore)
                                 val afterNorm = FenCodec.toNormalizedPositionKey(gameMove.resultingPosition)
                                 completedPlies.add(ply)
@@ -1963,6 +2001,13 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                                     }
                                     if (res.scoreAfter != null) {
                                         nextFenMap = nextFenMap + (afterNorm to res.scoreAfter)
+                                    }
+                                    var nextFenPvs = current.fenPrincipalVariations
+                                    if (res.principalVariationsBefore.isNotEmpty()) {
+                                        nextFenPvs = nextFenPvs + (beforeNorm to res.principalVariationsBefore)
+                                    }
+                                    if (res.principalVariationsAfter.isNotEmpty()) {
+                                        nextFenPvs = nextFenPvs + (afterNorm to res.principalVariationsAfter)
                                     }
                                     val nextAcc = if (res.accuracy != null) {
                                         current.moveAccuracies + (ply to res.accuracy)
@@ -1986,6 +2031,7 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                                         moveClassifications = nextClass,
                                         moveEvaluationScores = nextEval,
                                         fenEvaluationScores = nextFenMap,
+                                        fenPrincipalVariations = nextFenPvs,
                                         moveAccuracies = nextAcc,
                                         lastMoveClassification = if (isViewingPly) res.classification else current.lastMoveClassification,
                                         lastEvaluationScore = when {
@@ -2041,6 +2087,7 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                             }
                         )
                     } else {
+                        previousMoveClassification = hydratedClassMap[ply] ?: _uiState.value.moveClassifications[ply]
                         completedPlies.add(ply)
                         completedSoFar = completedPlies.size.coerceAtMost(total)
                         _uiState.update {
@@ -2056,6 +2103,7 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                         }
                     }
                     iterPosBefore = gameMove.resultingPosition
+                    previousMainlineMove = gameMove
                 }
                 if (isActive && _uiState.value.game.id == gameId) {
                     finishedCleanly = true
@@ -2173,9 +2221,17 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
 
         variationAnalysisJob = viewModelScope.launch(analysisDispatcher) {
             val evalConfig = _uiState.value.stockfishConfig.let {
-                it.copy(multiPv = it.clampedMultiPv.coerceAtLeast(2))
+                it.copy(multiPv = it.clampedMultiPv.coerceAtLeast(3))
             }
             val isTerminalAfter = ChessRules.legalMoves(posAfter).isEmpty()
+            val prevOppClass = if (offset > 1) {
+                val prevMove = branch.moves[offset - 2]
+                val prevParent = branch.positionAtOffset(offset - 2)
+                val prevFeedback = _uiState.value.variationFeedbacks[variationKey(prevParent, prevMove.move.uci)]
+                (prevFeedback as? MoveFeedbackState.Cached)?.classification
+            } else if (branch.branchFromPly > 0) {
+                _uiState.value.moveClassifications[branch.branchFromPly]
+            } else null
 
             // 1. Check persistent AnalysisCache first (zero engine queries on hit).
             val cachedClass = stockfishManager.getCachedMoveClassification(posBefore, move.move.uci, evalConfig)
@@ -2203,7 +2259,9 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                     afterNorm = afterNorm,
                     feedback = feedback,
                     scoreBefore = null,
-                    scoreAfter = scoreAfter
+                    scoreAfter = scoreAfter,
+                    pvsBefore = emptyList(),
+                    pvsAfter = cachedAfter?.principalVariations ?: emptyList()
                 )
                 return@launch
             }
@@ -2236,13 +2294,21 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                 OpeningBook.initialize(getApplication<Application>().applicationContext, parseDispatcher)
                 refreshDetectedOpening()
                 val legalBeforeCount = ChessRules.legalMoves(posBefore).size
+                val prevVarMove = if (offset > 1) {
+                    branch.moves[offset - 2].move
+                } else if (branch.branchFromPly > 0) {
+                    _uiState.value.game.moveAtPly(branch.branchFromPly)?.move
+                } else null
                 val evalResult = stockfishManager.evaluateMove(
                     positionBefore = posBefore,
                     positionAfter = posAfter,
                     playedMoveUci = move.move.uci,
                     mover = move.side,
                     legalMovesBeforeCount = legalBeforeCount,
-                    plyNumber = move.ply
+                    plyNumber = move.ply,
+                    previousOpponentClassification = prevOppClass,
+                    previousMoveToSquare = prevVarMove?.to,
+                    previousMoveWasCapture = prevVarMove?.isCapture == true
                 )
                 if (token != variationRequestToken || !isActive) return@launch
                 evalResult.fold(
@@ -2259,7 +2325,9 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
                             afterNorm = afterNorm,
                             feedback = feedback,
                             scoreBefore = res.scoreBefore,
-                            scoreAfter = res.scoreAfter
+                            scoreAfter = res.scoreAfter,
+                            pvsBefore = res.principalVariationsBefore,
+                            pvsAfter = res.principalVariationsAfter
                         )
                         if (res.classification == MoveClassification.BRILLIANT &&
                             activeVariationKey(_uiState.value) == varKey
@@ -2300,17 +2368,23 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
         afterNorm: String,
         feedback: MoveFeedbackState.Cached,
         scoreBefore: EngineScore?,
-        scoreAfter: EngineScore?
+        scoreAfter: EngineScore?,
+        pvsBefore: List<com.example.chesslab.chess.analysis.PrincipalVariation> = emptyList(),
+        pvsAfter: List<com.example.chesslab.chess.analysis.PrincipalVariation> = emptyList()
     ) {
         _uiState.update { current ->
             if (token != variationRequestToken) return@update current
             var nextFenMap = current.fenEvaluationScores
             if (scoreBefore != null) nextFenMap = nextFenMap + (beforeNorm to scoreBefore)
             if (scoreAfter != null) nextFenMap = nextFenMap + (afterNorm to scoreAfter)
+            var nextFenPvs = current.fenPrincipalVariations
+            if (pvsBefore.isNotEmpty()) nextFenPvs = nextFenPvs + (beforeNorm to pvsBefore)
+            if (pvsAfter.isNotEmpty()) nextFenPvs = nextFenPvs + (afterNorm to pvsAfter)
             val nextVarFeedbacks = current.variationFeedbacks + (varKey to feedback)
             val isViewingThisVariation = activeVariationKey(current) == varKey
             current.copy(
                 fenEvaluationScores = nextFenMap,
+                fenPrincipalVariations = nextFenPvs,
                 variationFeedbacks = nextVarFeedbacks,
                 lastMoveClassification = if (isViewingThisVariation) feedback.classification else current.lastMoveClassification,
                 lastEvaluationScore = if (isViewingThisVariation) scoreAfter else current.lastEvaluationScore,
@@ -2336,8 +2410,13 @@ class ChessLabViewModel(application: Application) : AndroidViewModel(application
     private fun updateSetting(transform: (com.example.chesslab.data.UserSettings) -> com.example.chesslab.data.UserSettings) {
         val next = transform(_uiState.value.settings)
         _uiState.update { it.copy(settings = next) }
+        pendingSettingsWrites++
         viewModelScope.launch {
-            preferences.updateSettings { next }
+            try {
+                preferences.updateSettings(transform)
+            } finally {
+                pendingSettingsWrites = (pendingSettingsWrites - 1).coerceAtLeast(0)
+            }
         }
     }
 

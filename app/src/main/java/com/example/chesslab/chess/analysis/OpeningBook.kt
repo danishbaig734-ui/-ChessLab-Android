@@ -6,7 +6,6 @@ import com.example.chesslab.chess.model.Move
 import com.example.chesslab.chess.model.PieceColor
 import com.example.chesslab.chess.model.PieceType
 import com.example.chesslab.chess.model.Position
-import com.example.chesslab.chess.model.Square
 import com.example.chesslab.chess.rules.ChessRules
 import com.example.chesslab.chess.rules.FenCodec
 import com.example.chesslab.chess.rules.MoveGenerator
@@ -29,15 +28,70 @@ data class OpeningInfo(
 )
 
 /**
- * Offline ECO opening book backed by the Lichess `chess-openings` dataset (`assets/openings/a.tsv`–`e.tsv`).
+ * Per-move master-game statistics loaded from `assets/openings/book_freq.tsv`.
+ */
+data class BookMoveStat(
+    val uci: String,
+    val count: Int,
+    val whiteScore: Double
+)
+
+/**
+ * Aggregated master-game statistics for a normalized position.
+ */
+data class BookPositionStats(
+    val totalGames: Int,
+    val moves: List<BookMoveStat>
+)
+
+/**
+ * Offline opening lookup backed by two separate CC0 datasets:
  *
- * - Loaded at most once off the main thread via [initialize] (`Dispatchers.IO`).
- * - Indexes normalized 4-field EPD/FEN keys (`placement side castling enPassant`, ignoring move clocks)
- *   as well as a 3-field transposition fallback when no legal en-passant capture exists.
+ * 1. **Popularity-filtered book moves (`isBookMove`)**: `assets/openings/book_freq.tsv`,
+ *    derived from the Lichess Masters Opening Explorer (CC0-1.0, ~3M OTB master games) with
+ *    exact per-FEN total game counts, per-move counts, and average White score.
+ * 2. **Opening names & ECO codes (`lookup`)**: Lichess `chess-openings` (`assets/openings/a.tsv`–`e.tsv`).
+ *    Used strictly for display labels — **never** used to decide [isBookMove].
  */
 object OpeningBook {
 
-    private val DEFAULT_ASSET_FILES = listOf(
+    // -------------------------------------------------------------------------
+    // Tunable popularity-filtering thresholds for BOOK move classification
+    // -------------------------------------------------------------------------
+
+    /** Only moves played on or before this 1-based ply (half-move) may be tagged BOOK. */
+    const val BOOK_MAX_PLY = 14
+
+    /**
+     * Maximum 1-based popularity rank (sorted by raw game count descending) eligible for BOOK.
+     * Set to 8 so sound mainstream replies such as the English (1.c4, #4), Caro-Kann (1.e4 c6, #4),
+     * Pirc (#5), Modern (#6), Scandinavian (1.e4 d5, #7 at ~1.8%), and Alekhine (#8) qualify when
+     * they also clear [BOOK_MIN_FREQUENCY_SHARE]. Tighten to 3 if you only want top-3 moves.
+     */
+    const val BOOK_MAX_TOP_MOVES = 8
+
+    /** Minimum share of all games at the position (`moveCount / totalGames`) required for BOOK. */
+    const val BOOK_MIN_FREQUENCY_SHARE = 0.01 // 1.0%
+
+    /** Minimum total games at the parent position so sparse sidelines never become BOOK. */
+    const val BOOK_MIN_POSITION_GAMES = 500
+
+    /** Minimum raw game count for the played move itself to guard against tiny-sample noise. */
+    const val BOOK_MIN_MOVE_GAMES = 50
+
+    /**
+     * Maximum average score drop (0.0..1.0 scale, mover perspective) relative to the #1 most
+     * frequent move at the same position. Prevents clearly losing traps/blunders from being BOOK.
+     */
+    const val BOOK_MAX_AVG_SCORE_LOSS = 0.12
+
+    // -------------------------------------------------------------------------
+    // Asset paths
+    // -------------------------------------------------------------------------
+
+    const val FREQUENCY_ASSET_PATH = "openings/book_freq.tsv"
+
+    private val DEFAULT_NAME_ASSET_FILES = listOf(
         "openings/a.tsv",
         "openings/b.tsv",
         "openings/c.tsv",
@@ -52,10 +106,8 @@ object OpeningBook {
     private class BookIndex(
         val entriesByKey4: Map<String, OpeningInfo>,
         val entriesByKey3: Map<String, OpeningInfo>,
-        val bookPositionsKey4: Set<String>,
-        val bookPositionsKey3: Set<String>,
-        val transitionsByKey4: Map<String, Set<String>>,
-        val transitionsByKey3: Map<String, Set<String>>
+        val freqByKey4: Map<String, BookPositionStats>,
+        val freqByKey3: Map<String, BookPositionStats>
     )
 
     private val initMutex = Mutex()
@@ -67,11 +119,17 @@ object OpeningBook {
     val isLoaded: Boolean
         get() = index != null
 
+    /** Number of named ECO opening positions indexed from `chess-openings`. */
     val entryCount: Int
         get() = index?.entriesByKey4?.size ?: 0
 
+    /** Number of positions indexed in the popularity-filtered frequency book. */
+    val frequencyPositionCount: Int
+        get() = index?.freqByKey4?.size ?: 0
+
     /**
-     * Loads the opening book from Android `assets/openings/` once, safely on [ioDispatcher].
+     * Loads both the opening-name TSVs and the frequency book from Android `assets/openings/` once,
+     * safely on [ioDispatcher].
      */
     suspend fun initialize(
         context: Context,
@@ -92,133 +150,215 @@ object OpeningBook {
      */
     fun loadFromAssets(assetManager: AssetManager) {
         if (index != null) return
-        val assetPaths = runCatching {
+        val nameAssetPaths = runCatching {
             assetManager.list("openings")
-                ?.filter { it.endsWith(".tsv") }
+                ?.filter { it.endsWith(".tsv") && it != "book_freq.tsv" }
                 ?.sorted()
                 ?.map { "openings/$it" }
                 ?.takeIf { it.isNotEmpty() }
-        }.getOrNull() ?: DEFAULT_ASSET_FILES
+        }.getOrNull() ?: DEFAULT_NAME_ASSET_FILES
 
-        val streams = assetPaths.mapNotNull { path ->
+        val nameStreams = nameAssetPaths.mapNotNull { path ->
             runCatching { assetManager.open(path) }.getOrNull()
         }
+        val freqStream = runCatching { assetManager.open(FREQUENCY_ASSET_PATH) }.getOrNull()
         try {
-            loadFromStreams(streams)
+            loadAllFromStreams(
+                openingNameStreams = nameStreams,
+                frequencyStream = freqStream
+            )
         } finally {
-            streams.forEach { runCatching { it.close() } }
+            nameStreams.forEach { runCatching { it.close() } }
+            runCatching { freqStream?.close() }
         }
     }
 
     /**
-     * Builds the in-memory lookup tables from Lichess `chess-openings` TSV streams
-     * (`eco\tname\tpgn` or `eco\tname\tpgn\tuci\tepd`).
+     * Builds the opening-name lookup tables from Lichess `chess-openings` TSV streams
+     * (`eco\tname\tpgn`). Does **not** populate book-move detection data; preserves any
+     * already-loaded frequency book.
      */
     fun loadFromStreams(streams: List<InputStream>) {
         synchronized(loadLock) {
-            val entriesByKey4 = HashMap<String, OpeningInfo>(4096)
-            val entriesByKey3 = HashMap<String, OpeningInfo>(4096)
-            val bookPositionsKey4 = HashSet<String>(8192)
-            val bookPositionsKey3 = HashSet<String>(8192)
-            val transitionsByKey4 = HashMap<String, HashSet<String>>(4096)
-            val transitionsByKey3 = HashMap<String, HashSet<String>>(4096)
-
-            val sanTransitionCache = HashMap<String, Pair<Position, String>>(8192)
-            val legalMoveCache = HashMap<String, List<Move>>(8192)
-
-            val startPos = Position.STARTING
-            val startKey4 = startPos.repetitionKey()
-            val startKey3 = key3Of(startKey4)
-            bookPositionsKey4.add(startKey4)
-            bookPositionsKey3.add(startKey3)
-
-            for (stream in streams) {
-                BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
-                    while (true) {
-                        val rawLine = reader.readLine() ?: break
-                        val line = rawLine.trim()
-                        if (line.isEmpty() || line.startsWith("eco\t")) continue
-                        val cols = line.split('\t')
-                        if (cols.size < 3) continue
-                        val eco = cols[0].trim()
-                        val name = cols[1].trim()
-                        val pgn = cols[2].trim()
-                        if (eco.isEmpty() || name.isEmpty() || pgn.isEmpty()) continue
-
-                        var currPos = startPos
-                        var currKey4 = startKey4
-                        var currKey3 = startKey3
-                        var currNoLegalEp = true
-                        var validLine = true
-                        var plies = 0
-
-                        val tokens = pgn.split(WHITESPACE_REGEX)
-                        for (rawTok in tokens) {
-                            if (rawTok.isEmpty() || MOVE_NUMBER_ONLY_REGEX.matches(rawTok)) continue
-                            val san = rawTok.replace(LEADING_MOVE_NUMBER_REGEX, "")
-                            if (san.isEmpty()) continue
-
-                            val cacheKey = "$currKey4|$san"
-                            val transition = sanTransitionCache[cacheKey] ?: run {
-                                val legal = legalMoveCache.getOrPut(currKey4) {
-                                    MoveGenerator.generateLegalMoves(currPos)
-                                }
-                                val parsed = ChessRules.parseSan(currPos, san).getOrNull() ?: break
-                                val matched = legal.firstOrNull {
-                                    it.from == parsed.from && it.to == parsed.to && it.promotion == parsed.promotion
-                                } ?: parsed
-                                val nextPos = MoveGenerator.applyMoveUnchecked(currPos, matched)
-                                val created = nextPos to matched.uci.lowercase()
-                                sanTransitionCache[cacheKey] = created
-                                created
-                            }
-
-                            val (nextPos, moveUci) = transition
-                            transitionsByKey4.getOrPut(currKey4) { HashSet(4) }.add(moveUci)
-                            if (currNoLegalEp) {
-                                transitionsByKey3.getOrPut(currKey3) { HashSet(4) }.add(moveUci)
-                            }
-
-                            currPos = nextPos
-                            currKey4 = currPos.repetitionKey()
-                            currKey3 = key3Of(currKey4)
-                            currNoLegalEp = currPos.enPassantSquare == null || !hasLegalEnPassantCapture(currPos, legalMoveCache)
-
-                            bookPositionsKey4.add(currKey4)
-                            if (currNoLegalEp) {
-                                bookPositionsKey3.add(currKey3)
-                            }
-                            plies++
-                        }
-
-                        if (plies == 0) {
-                            validLine = false
-                        }
-                        if (validLine) {
-                            val info = OpeningInfo(eco = eco, name = name, pgn = pgn)
-                            entriesByKey4[currKey4] = info
-                            if (currNoLegalEp) {
-                                entriesByKey3.putIfAbsent(currKey3, info)
-                            }
-                        }
-                    }
-                }
-            }
-
+            val (entriesByKey4, entriesByKey3) = parseOpeningNames(streams)
+            val existing = index
             index = BookIndex(
                 entriesByKey4 = entriesByKey4,
                 entriesByKey3 = entriesByKey3,
-                bookPositionsKey4 = bookPositionsKey4,
-                bookPositionsKey3 = bookPositionsKey3,
-                transitionsByKey4 = transitionsByKey4,
-                transitionsByKey3 = transitionsByKey3
+                freqByKey4 = existing?.freqByKey4 ?: emptyMap(),
+                freqByKey3 = existing?.freqByKey3 ?: emptyMap()
             )
         }
     }
 
     /**
-     * Looks up an opening by FEN or EPD string (ignoring halfmove/fullmove clocks) and supports
-     * transposition matching via board placement + side + castling + en passant.
+     * Loads or replaces the frequency book from a `book_freq.tsv` stream while preserving any
+     * already-loaded opening-name entries.
+     */
+    fun loadFrequencyFromStream(stream: InputStream) {
+        synchronized(loadLock) {
+            val (freqByKey4, freqByKey3) = parseFrequencyBook(stream)
+            val existing = index
+            index = BookIndex(
+                entriesByKey4 = existing?.entriesByKey4 ?: emptyMap(),
+                entriesByKey3 = existing?.entriesByKey3 ?: emptyMap(),
+                freqByKey4 = freqByKey4,
+                freqByKey3 = freqByKey3
+            )
+        }
+    }
+
+    /**
+     * Atomically builds both the opening-name tables and the popularity-filtered frequency tables.
+     */
+    fun loadAllFromStreams(
+        openingNameStreams: List<InputStream>,
+        frequencyStream: InputStream?
+    ) {
+        synchronized(loadLock) {
+            val (entriesByKey4, entriesByKey3) = parseOpeningNames(openingNameStreams)
+            val (freqByKey4, freqByKey3) = if (frequencyStream != null) {
+                parseFrequencyBook(frequencyStream)
+            } else {
+                emptyMap<String, BookPositionStats>() to emptyMap()
+            }
+            index = BookIndex(
+                entriesByKey4 = entriesByKey4,
+                entriesByKey3 = entriesByKey3,
+                freqByKey4 = freqByKey4,
+                freqByKey3 = freqByKey3
+            )
+        }
+    }
+
+    private fun parseOpeningNames(
+        streams: List<InputStream>
+    ): Pair<Map<String, OpeningInfo>, Map<String, OpeningInfo>> {
+        val entriesByKey4 = HashMap<String, OpeningInfo>(4096)
+        val entriesByKey3 = HashMap<String, OpeningInfo>(4096)
+        val sanTransitionCache = HashMap<String, Pair<Position, String>>(8192)
+        val legalMoveCache = HashMap<String, List<Move>>(8192)
+
+        val startPos = Position.STARTING
+        val startKey4 = startPos.repetitionKey()
+
+        for (stream in streams) {
+            BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
+                while (true) {
+                    val rawLine = reader.readLine() ?: break
+                    val line = rawLine.trim()
+                    if (line.isEmpty() || line.startsWith("#") || line.startsWith("eco\t")) continue
+                    val cols = line.split('\t')
+                    if (cols.size < 3) continue
+                    val eco = cols[0].trim()
+                    val name = cols[1].trim()
+                    val pgn = cols[2].trim()
+                    if (eco.isEmpty() || name.isEmpty() || pgn.isEmpty()) continue
+
+                    var currPos = startPos
+                    var currKey4 = startKey4
+                    var currKey3 = key3Of(startKey4)
+                    var currNoLegalEp = true
+                    var plies = 0
+
+                    val tokens = pgn.split(WHITESPACE_REGEX)
+                    for (rawTok in tokens) {
+                        if (rawTok.isEmpty() || MOVE_NUMBER_ONLY_REGEX.matches(rawTok)) continue
+                        val san = rawTok.replace(LEADING_MOVE_NUMBER_REGEX, "")
+                        if (san.isEmpty()) continue
+
+                        val cacheKey = "$currKey4|$san"
+                        val transition = sanTransitionCache[cacheKey] ?: run {
+                            val legal = legalMoveCache.getOrPut(currKey4) {
+                                MoveGenerator.generateLegalMoves(currPos)
+                            }
+                            val parsed = ChessRules.parseSan(currPos, san).getOrNull() ?: break
+                            val matched = legal.firstOrNull {
+                                it.from == parsed.from && it.to == parsed.to && it.promotion == parsed.promotion
+                            } ?: parsed
+                            val nextPos = MoveGenerator.applyMoveUnchecked(currPos, matched)
+                            val created = nextPos to matched.uci.lowercase()
+                            sanTransitionCache[cacheKey] = created
+                            created
+                        }
+
+                        currPos = transition.first
+                        currKey4 = currPos.repetitionKey()
+                        currKey3 = key3Of(currKey4)
+                        currNoLegalEp = currPos.enPassantSquare == null || !hasLegalEnPassantCapture(currPos, legalMoveCache)
+                        plies++
+                    }
+
+                    if (plies > 0) {
+                        val info = OpeningInfo(eco = eco, name = name, pgn = pgn)
+                        entriesByKey4[currKey4] = info
+                        if (currNoLegalEp) {
+                            entriesByKey3.putIfAbsent(currKey3, info)
+                        }
+                    }
+                }
+            }
+        }
+        return entriesByKey4 to entriesByKey3
+    }
+
+    private fun parseFrequencyBook(
+        stream: InputStream
+    ): Pair<Map<String, BookPositionStats>, Map<String, BookPositionStats>> {
+        val freqByKey4 = HashMap<String, BookPositionStats>(1024)
+        val freqByKey3 = HashMap<String, BookPositionStats>(1024)
+
+        BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
+            while (true) {
+                val rawLine = reader.readLine() ?: break
+                val line = rawLine.trim()
+                if (line.isEmpty() || line.startsWith("#")) continue
+                val cols = line.split('\t')
+                if (cols.size < 3) continue
+
+                val key4 = cols[0].trim()
+                val keyParts = key4.split(' ')
+                if (keyParts.size < 4) continue
+                val totalGames = cols[1].trim().toIntOrNull() ?: continue
+                if (totalGames <= 0) continue
+
+                val moveEntries = cols[2].trim()
+                if (moveEntries.isEmpty()) continue
+                val parsedMoves = ArrayList<BookMoveStat>(12)
+                for (tok in moveEntries.split(',')) {
+                    val fields = tok.split(':')
+                    if (fields.size < 2) continue
+                    val uci = fields[0].trim().lowercase()
+                    val count = fields[1].trim().toIntOrNull() ?: continue
+                    val whiteScore = fields.getOrNull(2)?.trim()?.toDoubleOrNull() ?: 0.5
+                    if (uci.length >= 4 && count > 0) {
+                        parsedMoves.add(BookMoveStat(uci = uci, count = count, whiteScore = whiteScore))
+                    }
+                }
+                if (parsedMoves.isEmpty()) continue
+                parsedMoves.sortByDescending { it.count }
+
+                val stats = BookPositionStats(totalGames = totalGames, moves = parsedMoves)
+                freqByKey4[key4] = stats
+
+                val key3 = key3Of(key4)
+                val epField = keyParts[3]
+                if (epField == "-") {
+                    freqByKey3.putIfAbsent(key3, stats)
+                } else {
+                    val decoded = FenCodec.decode(key4).getOrNull()
+                    if (decoded != null && !hasLegalEnPassantCapture(decoded)) {
+                        freqByKey3.putIfAbsent(key3, stats)
+                    }
+                }
+            }
+        }
+        return freqByKey4 to freqByKey3
+    }
+
+    /**
+     * Looks up an opening name/ECO by FEN or EPD string (ignoring halfmove/fullmove clocks).
+     * Always resolves from the `chess-openings` dataset and is unaffected by popularity filtering.
      */
     fun lookup(fen: String): OpeningInfo? {
         val idx = index ?: return null
@@ -239,7 +379,8 @@ object OpeningBook {
     }
 
     /**
-     * Looks up an opening for [position], handling move-clock invariance and transpositions.
+     * Looks up an opening name/ECO for [position], handling move-clock invariance and transpositions.
+     * Always resolves from the `chess-openings` dataset and is unaffected by popularity filtering.
      */
     fun lookup(position: Position): OpeningInfo? {
         val idx = index ?: return null
@@ -252,47 +393,62 @@ object OpeningBook {
     }
 
     /**
-     * Returns `true` if playing [moveUci] from [fenBefore] follows or transposes into a book position.
+     * Returns raw master-game frequency statistics for [position], or `null` if absent.
      */
-    fun isBookMove(fenBefore: String, moveUci: String): Boolean {
-        if (index == null) return false
-        val posBefore = FenCodec.decode(fenBefore).getOrNull() ?: return false
-        return isBookMove(posBefore, moveUci)
+    fun getPositionStats(position: Position): BookPositionStats? {
+        val idx = index ?: return null
+        val key4 = position.repetitionKey()
+        idx.freqByKey4[key4]?.let { return it }
+        if (position.enPassantSquare == null || !hasLegalEnPassantCapture(position)) {
+            return idx.freqByKey3[key3Of(key4)]
+        }
+        return null
     }
 
     /**
-     * Returns `true` if playing [moveUci] from [positionBefore] follows or transposes into a book position.
+     * Returns `true` only when [moveUci] from [fenBefore] exists in the frequency book **and** passes
+     * the popularity and score-loss thresholds (`BOOK_MAX_PLY`, `BOOK_MAX_TOP_MOVES`,
+     * `BOOK_MIN_FREQUENCY_SHARE`, `BOOK_MIN_POSITION_GAMES`, `BOOK_MIN_MOVE_GAMES`,
+     * `BOOK_MAX_AVG_SCORE_LOSS`).
      */
-    fun isBookMove(positionBefore: Position, moveUci: String): Boolean {
-        val idx = index ?: return false
+    fun isBookMove(fenBefore: String, moveUci: String, plyNumber: Int? = null): Boolean {
+        if (index == null) return false
+        val posBefore = FenCodec.decode(fenBefore).getOrNull() ?: return false
+        return isBookMove(posBefore, moveUci, plyNumber)
+    }
+
+    /**
+     * Returns `true` only when [moveUci] from [positionBefore] exists in the frequency book **and**
+     * passes the popularity and score-loss thresholds.
+     */
+    fun isBookMove(positionBefore: Position, moveUci: String, plyNumber: Int? = null): Boolean {
+        if (index == null) return false
+        if (plyNumber != null && plyNumber > BOOK_MAX_PLY) return false
+
         val uci = moveUci.trim().lowercase()
         if (uci.length < 4) return false
 
-        val key4Before = positionBefore.repetitionKey()
-        if (idx.transitionsByKey4[key4Before]?.contains(uci) == true) {
-            return true
-        }
-        if (positionBefore.enPassantSquare == null || !hasLegalEnPassantCapture(positionBefore)) {
-            if (idx.transitionsByKey3[key3Of(key4Before)]?.contains(uci) == true) {
-                return true
-            }
-        }
+        val stats = getPositionStats(positionBefore) ?: return false
+        if (stats.totalGames < BOOK_MIN_POSITION_GAMES || stats.moves.isEmpty()) return false
 
-        val from = Square.parse(uci.substring(0, 2)) ?: return false
-        val to = Square.parse(uci.substring(2, 4)) ?: return false
-        val promo = if (uci.length >= 5) PieceType.fromFenChar(uci[4]) else null
-        val legal = ChessRules.findLegalMove(positionBefore, from, to, promo) ?: return false
-        val posAfter = MoveGenerator.applyMoveUnchecked(positionBefore, legal)
-        val key4After = posAfter.repetitionKey()
-        if (key4After in idx.bookPositionsKey4) {
-            return true
-        }
-        if (posAfter.enPassantSquare == null || !hasLegalEnPassantCapture(posAfter)) {
-            if (key3Of(key4After) in idx.bookPositionsKey3) {
-                return true
-            }
-        }
-        return false
+        val moveIdx = stats.moves.indexOfFirst { it.uci == uci }
+        if (moveIdx < 0) return false
+
+        val rank = moveIdx + 1
+        val moveStat = stats.moves[moveIdx]
+        val share = moveStat.count.toDouble() / stats.totalGames.toDouble()
+
+        if (rank > BOOK_MAX_TOP_MOVES) return false
+        if (moveStat.count < BOOK_MIN_MOVE_GAMES) return false
+        if (share < BOOK_MIN_FREQUENCY_SHARE) return false
+
+        // Filter out clearly losing moves compared to the #1 most frequent move at this position.
+        val side = positionBefore.sideToMove
+        val topMoveScore = moverScore(stats.moves[0].whiteScore, side)
+        val playedMoveScore = moverScore(moveStat.whiteScore, side)
+        if (topMoveScore - playedMoveScore > BOOK_MAX_AVG_SCORE_LOSS) return false
+
+        return true
     }
 
     internal fun clearForTesting() {
@@ -300,6 +456,9 @@ object OpeningBook {
             index = null
         }
     }
+
+    private fun moverScore(whiteScore: Double, sideToMove: PieceColor): Double =
+        if (sideToMove == PieceColor.WHITE) whiteScore else 1.0 - whiteScore
 
     private fun key3Of(key4: String): String {
         val lastSpace = key4.lastIndexOf(' ')

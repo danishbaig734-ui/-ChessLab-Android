@@ -3,6 +3,7 @@ package com.example.chesslab.chess.analysis.stockfish
 import com.example.chesslab.chess.analysis.AnalysisOptions
 import com.example.chesslab.chess.analysis.ChessEngineAnalyzer
 import com.example.chesslab.chess.analysis.EngineScore
+import com.example.chesslab.chess.analysis.MoveClassification
 import com.example.chesslab.chess.analysis.MoveClassifier
 import com.example.chesslab.chess.analysis.PositionAnalysis
 import com.example.chesslab.chess.analysis.PrincipalVariation
@@ -10,7 +11,6 @@ import com.example.chesslab.chess.analysis.cache.AnalysisCache
 import com.example.chesslab.chess.analysis.cache.CachedMoveClassification
 import com.example.chesslab.chess.analysis.cache.CachedPositionEval
 import com.example.chesslab.chess.model.PieceColor
-import com.example.chesslab.chess.model.PieceType
 import com.example.chesslab.chess.model.Position
 import com.example.chesslab.chess.model.Square
 import com.example.chesslab.chess.rules.ChessRules
@@ -142,22 +142,13 @@ class StockfishEngineManager(
         val runConfig = engineConfig.copy(
             depth = options.depth,
             moveTimeMs = options.moveTimeMs,
-            multiPv = options.multiPv.coerceAtLeast(2)
+            multiPv = options.multiPv.coerceAtLeast(3)
         )
         val fen = position.toFen()
         val normKey = FenCodec.toNormalizedPositionKey(position)
         val result = analyzeFenCached(normKey, fen, runConfig, assets).getOrElse { throw it }
 
-        val pvs = result.infosByMultiPv.values
-            .sortedBy { it.multiPv }
-            .mapNotNull { info ->
-                val score = info.score ?: return@mapNotNull null
-                PrincipalVariation(
-                    rank = info.multiPv,
-                    score = score,
-                    uciMoves = info.pv
-                )
-            }
+        val pvs = toWhitePrincipalVariations(result, position.sideToMove, position)
 
         emit(
             PositionAnalysis(
@@ -177,16 +168,16 @@ class StockfishEngineManager(
         position: Position,
         config: StockfishEngineConfig = engineConfig
     ): CachedPositionEval? {
-        val evalConfig = config.copy(multiPv = config.clampedMultiPv.coerceAtLeast(2))
-        return analysisCache?.getPositionEval(position, evalConfig, minMultiPv = evalConfig.clampedMultiPv)
+        val evalConfig = config.copy(multiPv = config.clampedMultiPv.coerceAtLeast(3))
+        return enrichWithSan(position, analysisCache?.getPositionEval(position, evalConfig, minMultiPv = evalConfig.clampedMultiPv))
     }
 
     suspend fun getCachedPositionEvalAnyDepth(
         position: Position,
         config: StockfishEngineConfig = engineConfig
     ): CachedPositionEval? {
-        val evalConfig = config.copy(multiPv = config.clampedMultiPv.coerceAtLeast(2))
-        return analysisCache?.getPositionEvalAnyDepth(position, evalConfig, minMultiPv = evalConfig.clampedMultiPv)
+        val evalConfig = config.copy(multiPv = config.clampedMultiPv.coerceAtLeast(3))
+        return enrichWithSan(position, analysisCache?.getPositionEvalAnyDepth(position, evalConfig, minMultiPv = evalConfig.clampedMultiPv))
     }
 
     /**
@@ -197,7 +188,7 @@ class StockfishEngineManager(
         moveUci: String,
         config: StockfishEngineConfig = engineConfig
     ): CachedMoveClassification? {
-        val evalConfig = config.copy(multiPv = config.clampedMultiPv.coerceAtLeast(2))
+        val evalConfig = config.copy(multiPv = config.clampedMultiPv.coerceAtLeast(3))
         return analysisCache?.getMoveClassification(parentPosition, moveUci, evalConfig, minMultiPv = evalConfig.clampedMultiPv)
     }
 
@@ -206,16 +197,17 @@ class StockfishEngineManager(
         moveUci: String,
         config: StockfishEngineConfig = engineConfig
     ): CachedMoveClassification? {
-        val evalConfig = config.copy(multiPv = config.clampedMultiPv.coerceAtLeast(2))
+        val evalConfig = config.copy(multiPv = config.clampedMultiPv.coerceAtLeast(3))
         return analysisCache?.getMoveClassificationAnyDepth(parentPosition, moveUci, evalConfig, minMultiPv = evalConfig.clampedMultiPv)
     }
 
     /**
      * Evaluates a move by comparing Stockfish's evaluation before and after the move, returning
-     * the [MoveClassificationResult] (classification, White-perspective score, and move accuracy).
+     * the [MoveClassificationResult] (classification, White-perspective score, move accuracy,
+     * and MultiPV 3 lines before/after).
      *
      * Checks persistent [analysisCache] first so already-evaluated transpositions and cached plies
-     * return immediately with zero UCI searches. Otherwise uses MultiPV >= 2 via the single
+     * return immediately with zero UCI searches. Otherwise uses MultiPV >= 3 via the single
      * long-lived UCI process and persists both position evaluations and move classification.
      */
     suspend fun evaluateMove(
@@ -225,9 +217,12 @@ class StockfishEngineManager(
         mover: PieceColor,
         legalMovesBeforeCount: Int,
         plyNumber: Int,
-        bypassCache: Boolean = false
+        bypassCache: Boolean = false,
+        previousOpponentClassification: MoveClassification? = null,
+        previousMoveToSquare: Square? = null,
+        previousMoveWasCapture: Boolean = false
     ): Result<MoveClassificationResult> {
-        val evalConfig = engineConfig.copy(multiPv = engineConfig.clampedMultiPv.coerceAtLeast(2))
+        val evalConfig = engineConfig.copy(multiPv = engineConfig.clampedMultiPv.coerceAtLeast(3))
         val cache = analysisCache
 
         val legalMovesAfter = ChessRules.legalMoves(positionAfter)
@@ -235,10 +230,10 @@ class StockfishEngineManager(
 
         // Fast-path: check persistent disk cache before touching Stockfish at all.
         val cachedBefore = if (!bypassCache) {
-            cache?.getPositionEval(positionBefore, evalConfig, minMultiPv = evalConfig.clampedMultiPv)
+            enrichWithSan(positionBefore, cache?.getPositionEval(positionBefore, evalConfig, minMultiPv = evalConfig.clampedMultiPv))
         } else null
         val cachedAfter = if (!bypassCache && !isTerminalAfter) {
-            cache?.getPositionEval(positionAfter, evalConfig, minMultiPv = evalConfig.clampedMultiPv)
+            enrichWithSan(positionAfter, cache?.getPositionEval(positionAfter, evalConfig, minMultiPv = evalConfig.clampedMultiPv))
         } else null
         val cachedClass = if (!bypassCache) {
             cache?.getMoveClassification(
@@ -260,12 +255,77 @@ class StockfishEngineManager(
             }
             val scoreBefore = cachedBefore?.scoreWhitePov
                 ?: cachedClass.whiteCpBefore?.let { MoveClassifier.fromWhiteCentipawns(it) }
+            val pvsBefore = cachedBefore?.principalVariations ?: emptyList()
+            val pvsAfter = if (isTerminalAfter) emptyList() else cachedAfter?.principalVariations ?: emptyList()
+
+            val effectiveClassification = if (previousOpponentClassification != null && cachedBefore != null) {
+                val whiteCpBeforeCached = MoveClassifier.toWhiteCentipawns(scoreBefore, PieceColor.WHITE)
+                val secondWhiteCpCached = MoveClassifier.toWhiteCentipawns(
+                    pvsBefore.firstOrNull { it.rank == 2 }?.score,
+                    PieceColor.WHITE
+                )
+                val thirdWhiteCpCached = MoveClassifier.toWhiteCentipawns(
+                    pvsBefore.firstOrNull { it.rank == 3 }?.score,
+                    PieceColor.WHITE
+                )
+                val whiteCpAfterCached = if (isTerminalAfter) {
+                    if (ChessRules.isInCheck(positionAfter, positionAfter.sideToMove)) {
+                        if (mover == PieceColor.WHITE) MoveClassifier.MATE_BASE_CP else -MoveClassifier.MATE_BASE_CP
+                    } else 0
+                } else {
+                    MoveClassifier.toWhiteCentipawns(scoreAfter, PieceColor.WHITE)
+                }
+                val afterPv1Moves = pvsAfter.firstOrNull { it.rank == 1 }?.uciMoves ?: emptyList()
+                val matLoss = computeNetMaterialLossAfterBestReply(positionBefore, positionAfter, mover, afterPv1Moves)
+                val isSacCached = MoveClassifier.isSoundSacrificeCandidate(
+                    positionBefore = positionBefore,
+                    positionAfter = positionAfter,
+                    playedMoveUci = playedMoveUci,
+                    afterPv1Moves = afterPv1Moves,
+                    netMaterialLossCp = matLoss,
+                    previousMoveToSquare = previousMoveToSquare,
+                    previousMoveWasCapture = previousMoveWasCapture
+                )
+
+                val pv1MoveCached = pvsBefore.firstOrNull { it.rank == 1 }?.uciMoves?.firstOrNull()
+                    ?: cachedBefore.bestMoveUci
+                    ?: cachedClass.bestMoveBeforeUci
+                val pv2MoveCached = pvsBefore.firstOrNull { it.rank == 2 }?.uciMoves?.firstOrNull()
+                val pv3MoveCached = pvsBefore.firstOrNull { it.rank == 3 }?.uciMoves?.firstOrNull()
+
+                MoveClassifier.classify(
+                    mover = mover,
+                    playedMoveUci = playedMoveUci,
+                    bestMoveBeforeUci = pv1MoveCached,
+                    whiteCpBefore = whiteCpBeforeCached,
+                    whiteCpAfter = whiteCpAfterCached,
+                    secondBestWhiteCpBefore = secondWhiteCpCached,
+                    legalMovesCount = legalMovesBeforeCount,
+                    plyNumber = plyNumber,
+                    positionBefore = positionBefore,
+                    isMaterialSacrifice = isSacCached,
+                    thirdBestWhiteCpBefore = thirdWhiteCpCached,
+                    scoreBeforeWhitePov = scoreBefore,
+                    scoreAfterWhitePov = scoreAfter,
+                    previousOpponentClassification = previousOpponentClassification,
+                    netMaterialLossCp = matLoss,
+                    secondBestMoveBeforeUci = pv2MoveCached,
+                    thirdBestMoveBeforeUci = pv3MoveCached,
+                    previousMoveToSquare = previousMoveToSquare,
+                    previousMoveWasCapture = previousMoveWasCapture
+                )
+            } else {
+                cachedClass.classification
+            }
+
             return Result.success(
                 MoveClassificationResult(
-                    classification = cachedClass.classification,
+                    classification = effectiveClassification,
                     scoreAfter = scoreAfter,
                     accuracy = cachedClass.accuracy,
-                    scoreBefore = scoreBefore
+                    scoreBefore = scoreBefore,
+                    principalVariationsBefore = pvsBefore,
+                    principalVariationsAfter = pvsAfter
                 )
             )
         }
@@ -280,11 +340,15 @@ class StockfishEngineManager(
         }
 
         val beforeResolved = if (cachedBefore != null) {
+            val pv1Move = cachedBefore.principalVariations.firstOrNull { it.rank == 1 }?.uciMoves?.firstOrNull()
+                ?: cachedBefore.bestMoveUci
             ResolvedEval(
                 scoreWhitePov = cachedBefore.scoreWhitePov,
                 secondBestScoreWhitePov = cachedBefore.principalVariations.firstOrNull { it.rank == 2 }?.score,
-                bestMoveUci = cachedBefore.bestMoveUci,
-                effectiveDepth = cachedBefore.depth
+                thirdBestScoreWhitePov = cachedBefore.principalVariations.firstOrNull { it.rank == 3 }?.score,
+                bestMoveUci = pv1Move,
+                effectiveDepth = cachedBefore.depth,
+                principalVariations = cachedBefore.principalVariations
             )
         } else {
             val beforeRes = analyzeFenCached(FenCodec.toNormalizedPositionKey(positionBefore), positionBefore.toFen(), evalConfig, assets!!).getOrElse {
@@ -292,8 +356,10 @@ class StockfishEngineManager(
             }
             val pv1 = beforeRes.infosByMultiPv[1]
             val pv2 = beforeRes.infosByMultiPv[2]
+            val pv3 = beforeRes.infosByMultiPv[3]
+            val pv1Move = pv1?.pv?.firstOrNull() ?: beforeRes.bestMove
             val whiteScoreBefore = normalizeToWhite(pv1?.score, positionBefore.sideToMove)
-            val whitePvs = toWhitePrincipalVariations(beforeRes, positionBefore.sideToMove)
+            val whitePvs = toWhitePrincipalVariations(beforeRes, positionBefore.sideToMove, positionBefore)
             val effDepth = computeEffectiveDepth(evalConfig, beforeRes.maxDepth)
             if (cache != null && whiteScoreBefore != null && beforeRes.maxDepth > 0 && kotlinx.coroutines.currentCoroutineContext().isActive) {
                 cache.putPositionEval(
@@ -302,24 +368,28 @@ class StockfishEngineManager(
                     effectiveDepth = effDepth,
                     multiPv = evalConfig.clampedMultiPv,
                     scoreWhitePov = whiteScoreBefore,
-                    bestMoveUci = beforeRes.bestMove,
+                    bestMoveUci = pv1Move,
                     principalVariations = whitePvs
                 )
             }
             ResolvedEval(
                 scoreWhitePov = whiteScoreBefore,
                 secondBestScoreWhitePov = normalizeToWhite(pv2?.score, positionBefore.sideToMove),
-                bestMoveUci = beforeRes.bestMove,
-                effectiveDepth = effDepth
+                thirdBestScoreWhitePov = normalizeToWhite(pv3?.score, positionBefore.sideToMove),
+                bestMoveUci = pv1Move,
+                effectiveDepth = effDepth,
+                principalVariations = whitePvs
             )
         }
 
         val whiteCpBefore = MoveClassifier.toWhiteCentipawns(beforeResolved.scoreWhitePov, PieceColor.WHITE)
         val secondWhiteCpBefore = MoveClassifier.toWhiteCentipawns(beforeResolved.secondBestScoreWhitePov, PieceColor.WHITE)
+        val thirdWhiteCpBefore = MoveClassifier.toWhiteCentipawns(beforeResolved.thirdBestScoreWhitePov, PieceColor.WHITE)
 
         val whiteCpAfter: Int?
         val whiteScoreAfter: EngineScore?
         val afterDepth: Int
+        val afterPvs: List<PrincipalVariation>
         if (isTerminalAfter) {
             val isCheckmate = ChessRules.isInCheck(positionAfter, positionAfter.sideToMove)
             if (isCheckmate) {
@@ -330,10 +400,12 @@ class StockfishEngineManager(
                 whiteScoreAfter = EngineScore.Centipawns(0)
             }
             afterDepth = beforeResolved.effectiveDepth
+            afterPvs = emptyList()
         } else if (cachedAfter != null) {
             whiteScoreAfter = cachedAfter.scoreWhitePov
             whiteCpAfter = MoveClassifier.toWhiteCentipawns(whiteScoreAfter, PieceColor.WHITE)
             afterDepth = cachedAfter.depth
+            afterPvs = cachedAfter.principalVariations
         } else {
             val afterRes = analyzeFenCached(FenCodec.toNormalizedPositionKey(positionAfter), positionAfter.toFen(), evalConfig, assets!!).getOrElse {
                 return Result.failure(it)
@@ -341,8 +413,9 @@ class StockfishEngineManager(
             val afterPv1 = afterRes.infosByMultiPv[1]
             whiteScoreAfter = normalizeToWhite(afterPv1?.score, positionAfter.sideToMove)
             whiteCpAfter = MoveClassifier.toWhiteCentipawns(whiteScoreAfter, PieceColor.WHITE)
-            val whitePvsAfter = toWhitePrincipalVariations(afterRes, positionAfter.sideToMove)
+            val whitePvsAfter = toWhitePrincipalVariations(afterRes, positionAfter.sideToMove, positionAfter)
             afterDepth = computeEffectiveDepth(evalConfig, afterRes.maxDepth)
+            afterPvs = whitePvsAfter
             if (cache != null && whiteScoreAfter != null && afterRes.maxDepth > 0 && kotlinx.coroutines.currentCoroutineContext().isActive) {
                 cache.putPositionEval(
                     position = positionAfter,
@@ -356,10 +429,24 @@ class StockfishEngineManager(
             }
         }
 
-        val matBefore = MoveClassifier.materialBalanceWhiteCp(positionBefore)
-        val matAfter = MoveClassifier.materialBalanceWhiteCp(positionAfter)
-        val moverMatDelta = if (mover == PieceColor.WHITE) matAfter - matBefore else matBefore - matAfter
-        val isSacrifice = moverMatDelta <= -250 || isMovedPieceOfferedAsSacrifice(positionBefore, positionAfter, playedMoveUci)
+        val afterPv1Moves = afterPvs.firstOrNull { it.rank == 1 }?.uciMoves ?: emptyList()
+        val netMaterialLossCp = if (isTerminalAfter) 0 else {
+            computeNetMaterialLossAfterBestReply(positionBefore, positionAfter, mover, afterPv1Moves)
+        }
+        val isSacrifice = if (isTerminalAfter) false else {
+            MoveClassifier.isSoundSacrificeCandidate(
+                positionBefore = positionBefore,
+                positionAfter = positionAfter,
+                playedMoveUci = playedMoveUci,
+                afterPv1Moves = afterPv1Moves,
+                netMaterialLossCp = netMaterialLossCp,
+                previousMoveToSquare = previousMoveToSquare,
+                previousMoveWasCapture = previousMoveWasCapture
+            )
+        }
+
+        val pv2MoveBefore = beforeResolved.principalVariations.firstOrNull { it.rank == 2 }?.uciMoves?.firstOrNull()
+        val pv3MoveBefore = beforeResolved.principalVariations.firstOrNull { it.rank == 3 }?.uciMoves?.firstOrNull()
 
         val classification = MoveClassifier.classify(
             mover = mover,
@@ -371,7 +458,16 @@ class StockfishEngineManager(
             legalMovesCount = legalMovesBeforeCount,
             plyNumber = plyNumber,
             positionBefore = positionBefore,
-            isMaterialSacrifice = isSacrifice
+            isMaterialSacrifice = isSacrifice,
+            thirdBestWhiteCpBefore = thirdWhiteCpBefore,
+            scoreBeforeWhitePov = beforeResolved.scoreWhitePov,
+            scoreAfterWhitePov = whiteScoreAfter,
+            previousOpponentClassification = previousOpponentClassification,
+            netMaterialLossCp = netMaterialLossCp,
+            secondBestMoveBeforeUci = pv2MoveBefore,
+            thirdBestMoveBeforeUci = pv3MoveBefore,
+            previousMoveToSquare = previousMoveToSquare,
+            previousMoveWasCapture = previousMoveWasCapture
         )
         val moveAccuracy = MoveClassifier.computeMoveAccuracy(mover, whiteCpBefore, whiteCpAfter)
 
@@ -385,8 +481,8 @@ class StockfishEngineManager(
                 effectiveDepth = minOf(beforeResolved.effectiveDepth, afterDepth),
                 multiPv = evalConfig.clampedMultiPv,
                 classification = classification,
-                wpBefore = MoveClassifier.winProbability(moverBefore),
-                wpAfter = MoveClassifier.winProbability(moverAfter),
+                wpBefore = MoveClassifier.expectedPoints(moverBefore),
+                wpAfter = MoveClassifier.expectedPoints(moverAfter),
                 accuracy = moveAccuracy,
                 whiteCpBefore = whiteCpBefore,
                 whiteCpAfter = whiteCpAfter,
@@ -400,7 +496,9 @@ class StockfishEngineManager(
                 classification = classification,
                 scoreAfter = whiteScoreAfter,
                 accuracy = moveAccuracy,
-                scoreBefore = beforeResolved.scoreWhitePov
+                scoreBefore = beforeResolved.scoreWhitePov,
+                principalVariationsBefore = beforeResolved.principalVariations,
+                principalVariationsAfter = afterPvs
             )
         )
     }
@@ -408,8 +506,10 @@ class StockfishEngineManager(
     private data class ResolvedEval(
         val scoreWhitePov: EngineScore?,
         val secondBestScoreWhitePov: EngineScore?,
+        val thirdBestScoreWhitePov: EngineScore?,
         val bestMoveUci: String?,
-        val effectiveDepth: Int
+        val effectiveDepth: Int,
+        val principalVariations: List<PrincipalVariation>
     )
 
     private fun computeEffectiveDepth(config: StockfishEngineConfig, reportedMaxDepth: Int): Int {
@@ -420,17 +520,70 @@ class StockfishEngineManager(
         }
     }
 
-    private fun toWhitePrincipalVariations(result: UciResult, sideToMove: PieceColor): List<PrincipalVariation> {
+    private fun enrichWithSan(position: Position, eval: CachedPositionEval?): CachedPositionEval? {
+        if (eval == null || eval.principalVariations.isEmpty()) return eval
+        val enriched = eval.principalVariations.map { pv ->
+            if (pv.sanMoves.isEmpty() && pv.uciMoves.isNotEmpty()) {
+                pv.copy(sanMoves = MoveClassifier.toSanMoves(position, pv.uciMoves))
+            } else {
+                pv
+            }
+        }
+        return eval.copy(principalVariations = enriched)
+    }
+
+    private fun toWhitePrincipalVariations(
+        result: UciResult,
+        sideToMove: PieceColor,
+        position: Position? = null
+    ): List<PrincipalVariation> {
         return result.infosByMultiPv.values
             .sortedBy { it.multiPv }
             .mapNotNull { info ->
                 val score = normalizeToWhite(info.score, sideToMove) ?: return@mapNotNull null
+                val san = if (position != null) MoveClassifier.toSanMoves(position, info.pv) else emptyList()
                 PrincipalVariation(
                     rank = info.multiPv,
                     score = score,
-                    uciMoves = info.pv
+                    uciMoves = info.pv,
+                    sanMoves = san
                 )
             }
+    }
+
+    private fun computeNetMaterialLossAfterBestReply(
+        positionBefore: Position,
+        positionAfter: Position,
+        mover: PieceColor,
+        afterPv1Moves: List<String>
+    ): Int {
+        val matBefore = MoveClassifier.materialBalanceWhiteCp(positionBefore)
+        val moverMatBefore = if (mover == PieceColor.WHITE) matBefore else -matBefore
+
+        var evalPos = positionAfter
+        val replyUci = afterPv1Moves.firstOrNull()
+        if (replyUci != null) {
+            val replyMove = ChessRules.legalMoves(evalPos).firstOrNull {
+                it.uci.equals(replyUci, ignoreCase = true)
+            }
+            if (replyMove != null) {
+                evalPos = ChessRules.applyMove(evalPos, replyMove).getOrNull()?.position ?: evalPos
+                if (replyMove.isCapture) {
+                    val targetSq = replyMove.to
+                    for (plyIdx in 1..2) {
+                        val nextUci = afterPv1Moves.getOrNull(plyIdx) ?: break
+                        val nextMove = ChessRules.legalMoves(evalPos).firstOrNull {
+                            it.uci.equals(nextUci, ignoreCase = true) && it.isCapture && it.to == targetSq
+                        } ?: break
+                        evalPos = ChessRules.applyMove(evalPos, nextMove).getOrNull()?.position ?: break
+                    }
+                }
+            }
+        }
+
+        val matAfterReply = MoveClassifier.materialBalanceWhiteCp(evalPos)
+        val moverMatAfterReply = if (mover == PieceColor.WHITE) matAfterReply else -matAfterReply
+        return (moverMatBefore - moverMatAfterReply).coerceAtLeast(0)
     }
 
     private suspend fun analyzeFenCached(
@@ -467,30 +620,6 @@ class StockfishEngineManager(
             cacheMutex.withLock { positionCache[key] = result }
         }
         return Result.success(result)
-    }
-
-    private fun isMovedPieceOfferedAsSacrifice(
-        positionBefore: Position,
-        positionAfter: Position,
-        playedMoveUci: String
-    ): Boolean {
-        if (playedMoveUci.length < 4) return false
-        val toSq = Square.parse(playedMoveUci.substring(2, 4)) ?: return false
-        val movedPiece = positionAfter.pieceAt(toSq) ?: return false
-        val movedValue = pieceValueCp(movedPiece.type)
-        if (movedValue < 300) return false
-        val capturedValue = positionBefore.pieceAt(toSq)?.let { pieceValueCp(it.type) } ?: 0
-        if (movedValue <= capturedValue + 100) return false
-        return ChessRules.legalMoves(positionAfter).any { it.isCapture && it.to == toSq }
-    }
-
-    private fun pieceValueCp(type: PieceType): Int = when (type) {
-        PieceType.PAWN -> 100
-        PieceType.KNIGHT -> 320
-        PieceType.BISHOP -> 330
-        PieceType.ROOK -> 500
-        PieceType.QUEEN -> 900
-        PieceType.KING -> 0
     }
 
     private fun normalizeToWhite(score: EngineScore?, sideToMove: PieceColor): EngineScore? {

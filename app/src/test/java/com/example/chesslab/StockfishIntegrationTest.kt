@@ -269,7 +269,7 @@ class StockfishIntegrationTest {
             )
         )
         assertEquals(
-            MoveClassification.EXCELLENT,
+            MoveClassification.GOOD,
             MoveClassifier.classify(
                 mover = white,
                 playedMoveUci = "a2a3",
@@ -281,7 +281,7 @@ class StockfishIntegrationTest {
             )
         )
 
-        // 3. Hanging queen (+1.0 -> -8.0) -> BLUNDER
+        // 3. Hanging queen (+1.0 -> -8.0, 900 cp net material loss) -> BLUNDER
         assertEquals(
             MoveClassification.BLUNDER,
             MoveClassifier.classify(
@@ -289,7 +289,8 @@ class StockfishIntegrationTest {
                 playedMoveUci = "d1h5",
                 bestMoveBeforeUci = "g1f3",
                 whiteCpBefore = 100,
-                whiteCpAfter = -800
+                whiteCpAfter = -800,
+                netMaterialLossCp = 900
             )
         )
 
@@ -325,11 +326,11 @@ class StockfishIntegrationTest {
             )
         )
 
-        // 6. Mate-in-2 -> Mate-in-3 (Black playing best/near-mate continuation) -> not a mistake/blunder
+        // 6. Mate-in-2 -> Mate-in-3 (non-PV1 forced mate continuation) -> EXCELLENT (not BEST, not MISTAKE/BLUNDER)
         val blackMate2Before = MoveClassifier.toWhiteCentipawns(EngineScore.MateIn(2), black)!! // -99800
         val blackMate3After = MoveClassifier.toWhiteCentipawns(EngineScore.MateIn(-3), white)!! // -99700
         assertEquals(
-            MoveClassification.BEST,
+            MoveClassification.EXCELLENT,
             MoveClassifier.classify(
                 mover = black,
                 playedMoveUci = "d8h4",
@@ -520,7 +521,7 @@ class StockfishIntegrationTest {
             positionBefore = posBefore
         )
         assertTrue("Non-book move must not be BOOK, got $deviationLabel", deviationLabel != MoveClassification.BOOK)
-        assertEquals(MoveClassification.BLUNDER, deviationLabel)
+        assertEquals(MoveClassification.MISTAKE, deviationLabel)
 
         // 3. Transpositions: 1. c4 e6 2. Nf3 Nf6 3. d4 vs 1. d4 Nf6 2. c4 e6 3. Nf3
         val orderA = (com.example.chesslab.chess.pgn.PgnParser.parse("1. d4 Nf6 2. c4 e6 3. Nf3 *")
@@ -579,7 +580,8 @@ class StockfishIntegrationTest {
                 playedMoveUci = "f2f3",
                 bestMoveBeforeUci = "e2e4",
                 whiteCpBefore = 50,
-                whiteCpAfter = -500
+                whiteCpAfter = -500,
+                netMaterialLossCp = 320
             )
         )
 

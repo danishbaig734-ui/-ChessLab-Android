@@ -118,6 +118,8 @@ data class MoveClassificationResult(
     val classification: MoveClassification,
     val scoreAfter: EngineScore?,
     val accuracy: Double?,
-    val scoreBefore: EngineScore? = null
+    val scoreBefore: EngineScore? = null,
+    val principalVariationsBefore: List<com.example.chesslab.chess.analysis.PrincipalVariation> = emptyList(),
+    val principalVariationsAfter: List<com.example.chesslab.chess.analysis.PrincipalVariation> = emptyList()
 )
 

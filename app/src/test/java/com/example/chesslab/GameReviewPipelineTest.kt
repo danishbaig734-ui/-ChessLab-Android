@@ -449,10 +449,11 @@ class GameReviewPipelineTest {
             classes[gm.ply] = MoveClassifier.classify(
                 mover = gm.side,
                 playedMoveUci = gm.move.uci,
-                bestMoveBeforeUci = "a1a2",
+                bestMoveBeforeUci = if (gm.ply == 3 || gm.ply == 5) "a1a2" else gm.move.uci,
                 whiteCpBefore = before,
                 whiteCpAfter = after,
-                isBookMove = false
+                isBookMove = false,
+                netMaterialLossCp = if (gm.ply == 5) 400 else 0
             )
             accs[gm.ply] = MoveClassifier.computeMoveAccuracy(gm.side, before, after)!!
         }

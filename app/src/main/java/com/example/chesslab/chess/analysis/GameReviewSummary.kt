@@ -4,9 +4,6 @@ import androidx.compose.runtime.Immutable
 import com.example.chesslab.chess.model.ChessGame
 import com.example.chesslab.chess.model.GameStatus
 import com.example.chesslab.chess.model.PieceColor
-import com.example.chesslab.chess.model.PieceType
-import com.example.chesslab.chess.model.Position
-import com.example.chesslab.chess.model.Square
 import kotlin.math.roundToInt
 
 @Immutable
@@ -91,7 +88,7 @@ object GameReviewSummaryBuilder {
         // Detect phase boundaries from actual game state (book/opening, middlegame, simplified endgame)
         val lastBookPly = moves.lastOrNull { moveClassifications[it.ply] == MoveClassification.BOOK }?.ply ?: 0
         val openingEndPly = maxOf(lastBookPly, minOf(moves.size, 16))
-        val endgameStartPly = moves.firstOrNull { nonPawnMaterialTotal(it.resultingPosition) <= ENDGAME_NON_PAWN_MATERIAL_THRESHOLD }?.ply
+        val endgameStartPly = moves.firstOrNull { MoveClassifier.nonPawnMaterialTotalCp(it.resultingPosition) <= ENDGAME_NON_PAWN_MATERIAL_THRESHOLD }?.ply
             ?: (moves.size + 1)
 
         var whiteMovesCount = 0
@@ -239,20 +236,5 @@ object GameReviewSummaryBuilder {
                 else -> null
             }
         }
-    }
-
-    private fun nonPawnMaterialTotal(position: Position): Int {
-        var total = 0
-        for (sq in Square.ALL) {
-            val piece = position.pieceAt(sq) ?: continue
-            total += when (piece.type) {
-                PieceType.KNIGHT -> 320
-                PieceType.BISHOP -> 330
-                PieceType.ROOK -> 500
-                PieceType.QUEEN -> 900
-                else -> 0
-            }
-        }
-        return total
     }
 }
