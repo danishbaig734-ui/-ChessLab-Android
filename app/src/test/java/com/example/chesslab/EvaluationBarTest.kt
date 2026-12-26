@@ -230,6 +230,9 @@ class EvaluationBarTest {
 
         val vm = ChessLabViewModel(app).apply {
             parseDispatcher = testDispatcher
+            analysisDispatcher = testDispatcher
+            autoAnalyzeMainlineOnImport = false
+            autoAnalyzeVariations = false
             soundController = SilentSoundController()
             attachStockfishManager(manager)
         }

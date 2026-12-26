@@ -139,6 +139,12 @@ object FenCodec {
         append(position.enPassantSquare?.algebraic ?: "-")
     }
 
+    /**
+     * Normalized position key (piece placement, side to move, castling rights, en passant square)
+     * excluding halfmove clock and fullmove number so transpositions share cached evaluations.
+     */
+    fun toNormalizedPositionKey(position: Position): String = toRepetitionKey(position)
+
     private fun encodePlacement(position: Position): String = buildString {
         for (rank in 7 downTo 0) {
             var emptyCount = 0

@@ -20,6 +20,7 @@ import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.FirstPage
 import androidx.compose.material.icons.outlined.LastPage
 import androidx.compose.material.icons.outlined.ScreenRotationAlt
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -40,10 +41,12 @@ import com.example.R
 import com.example.chesslab.chess.analysis.EngineScore
 import com.example.chesslab.chess.analysis.MoveClassification
 import com.example.chesslab.chess.analysis.MoveClassifier
+import com.example.chesslab.chess.analysis.cache.MoveFeedbackState
 import com.example.chesslab.chess.model.GameStatus
 import com.example.chesslab.chess.model.PieceColor
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.LocalChessLabExtras
+import java.util.Locale
 
 @Composable
 fun TurnStatusBar(
@@ -54,6 +57,8 @@ fun TurnStatusBar(
     hasTermination: Boolean = false,
     classification: MoveClassification? = null,
     evaluationScore: EngineScore? = null,
+    moveFeedback: MoveFeedbackState = MoveFeedbackState.Unanalyzed,
+    showMoveFeedback: Boolean = false,
     onShowResultClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -106,31 +111,104 @@ fun TurnStatusBar(
                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                 )
             }
-            if (classification != null) {
-                Image(
-                    painter = painterResource(classificationDrawableRes(classification)),
-                    contentDescription = classificationLabel(classification),
-                    modifier = Modifier
-                        .size(18.dp)
-                        .testTag("turn_classification_badge")
-                )
-            }
-            val evalText = MoveClassifier.formatWhiteScore(evaluationScore)
-            if (evalText != null) {
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh
-                ) {
-                    Text(
-                        text = evalText,
-                        fontFamily = JetBrainsMono,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
+
+            when {
+                moveFeedback is MoveFeedbackState.Analyzing -> {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.testTag("turn_feedback_analyzing")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(11.dp),
+                                strokeWidth = 1.6.dp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "Analyzing…",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+                moveFeedback is MoveFeedbackState.Cached -> {
+                    Image(
+                        painter = painterResource(classificationDrawableRes(moveFeedback.classification)),
+                        contentDescription = classificationLabel(moveFeedback.classification),
                         modifier = Modifier
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                            .testTag("turn_eval_chip")
+                            .size(18.dp)
+                            .testTag("turn_classification_badge")
                     )
+                    val evalText = MoveClassifier.formatWhiteScore(moveFeedback.score ?: evaluationScore)
+                    if (evalText != null) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh
+                        ) {
+                            val accText = moveFeedback.accuracy?.let {
+                                String.format(Locale.US, " · %.0f%%", it)
+                            }.orEmpty()
+                            Text(
+                                text = "$evalText$accText",
+                                fontFamily = JetBrainsMono,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    .testTag("turn_eval_chip")
+                            )
+                        }
+                    }
+                }
+                else -> {
+                    if (classification != null) {
+                        Image(
+                            painter = painterResource(classificationDrawableRes(classification)),
+                            contentDescription = classificationLabel(classification),
+                            modifier = Modifier
+                                .size(18.dp)
+                                .testTag("turn_classification_badge")
+                        )
+                    }
+                    val evalText = MoveClassifier.formatWhiteScore(evaluationScore)
+                    if (evalText != null) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh
+                        ) {
+                            Text(
+                                text = evalText,
+                                fontFamily = JetBrainsMono,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    .testTag("turn_eval_chip")
+                            )
+                        }
+                    } else if (showMoveFeedback) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            modifier = Modifier.testTag("turn_feedback_unanalyzed")
+                        ) {
+                            Text(
+                                text = "—",
+                                fontFamily = JetBrainsMono,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
                 }
             }
         }

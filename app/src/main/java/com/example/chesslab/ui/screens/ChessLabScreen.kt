@@ -29,20 +29,25 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -66,6 +71,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.chesslab.chess.analysis.cache.MainlineAnalysisState
 import com.example.chesslab.ui.components.ChessBoard
 import com.example.chesslab.ui.components.EndGameOverlay
 import com.example.chesslab.ui.components.EvaluationBar
@@ -79,6 +85,7 @@ import com.example.chesslab.ui.components.SettingsSheet
 import com.example.chesslab.ui.components.TurnStatusBar
 import com.example.chesslab.ui.state.ChessLabUiState
 import com.example.chesslab.ui.state.ChessLabViewModel
+import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.LocalChessLabExtras
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -364,6 +371,8 @@ fun ChessLabScreen(
             hasGameMoves = state.game.moves.isNotEmpty(),
             isAnalyzingGame = state.isAnalyzingGame,
             analysisProgress = state.analysisProgress,
+            mainlineAnalysisState = state.mainlineAnalysisState,
+            analysisCacheStats = state.analysisCacheStats,
             whiteAccuracy = state.whiteAccuracy,
             blackAccuracy = state.blackAccuracy,
             onAnalyzeGame = {
@@ -371,6 +380,7 @@ fun ChessLabScreen(
                 viewModel.closeSettingsSheet()
             },
             onStopGameAnalysis = viewModel::stopGameAnalysis,
+            onClearAnalysisCache = viewModel::clearAnalysisCache,
             onDismiss = viewModel::closeSettingsSheet
         )
     }
@@ -419,7 +429,16 @@ private fun CompactPhoneLayout(
             hasTermination = state.currentTermination != null,
             classification = state.lastMoveClassification,
             evaluationScore = state.lastEvaluationScore,
+            moveFeedback = state.currentMoveFeedback,
+            showMoveFeedback = state.lastAppliedMove != null,
             onShowResultClick = viewModel::reopenEndGameOverlay,
+            modifier = Modifier.widthIn(max = 560.dp)
+        )
+
+        AnalysisStatusBanner(
+            analysisState = state.mainlineAnalysisState,
+            onCancel = viewModel::stopGameAnalysis,
+            onResume = viewModel::analyzeGame,
             modifier = Modifier.widthIn(max = 560.dp)
         )
 
@@ -457,6 +476,7 @@ private fun CompactPhoneLayout(
             onResetBranch = viewModel::resetExplorationBranch,
             compactHorizontal = true,
             moveClassifications = state.moveClassifications,
+            variationFeedbacks = state.variationFeedbacks,
             detectedOpening = state.detectedOpening,
             modifier = Modifier.widthIn(max = 560.dp)
         )
@@ -519,7 +539,15 @@ private fun WideAnalysisLayout(
                 hasTermination = state.currentTermination != null,
                 classification = state.lastMoveClassification,
                 evaluationScore = state.lastEvaluationScore,
+                moveFeedback = state.currentMoveFeedback,
+                showMoveFeedback = state.lastAppliedMove != null,
                 onShowResultClick = viewModel::reopenEndGameOverlay
+            )
+
+            AnalysisStatusBanner(
+                analysisState = state.mainlineAnalysisState,
+                onCancel = viewModel::stopGameAnalysis,
+                onResume = viewModel::analyzeGame
             )
 
             MoveHistoryPanel(
@@ -535,6 +563,7 @@ private fun WideAnalysisLayout(
                 onResetBranch = viewModel::resetExplorationBranch,
                 compactHorizontal = false,
                 moveClassifications = state.moveClassifications,
+                variationFeedbacks = state.variationFeedbacks,
                 detectedOpening = state.detectedOpening,
                 modifier = Modifier.weight(1f)
             )
@@ -625,6 +654,125 @@ private fun BoardWithEvalBar(
                 onPieceDragged = viewModel::onPieceDragged,
                 modifier = Modifier.size(boardSizeDp)
             )
+        }
+    }
+}
+
+@Composable
+private fun AnalysisStatusBanner(
+    analysisState: MainlineAnalysisState,
+    onCancel: () -> Unit,
+    onResume: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (analysisState is MainlineAnalysisState.Idle) return
+    val extras = LocalChessLabExtras.current
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("analysis_status_banner"),
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, extras.hairlineBorder)
+    ) {
+        when (analysisState) {
+            is MainlineAnalysisState.Running -> {
+                val fraction = if (analysisState.total > 0) {
+                    (analysisState.completed.toFloat() / analysisState.total.toFloat()).coerceIn(0f, 1f)
+                } else 0f
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Analyzing ${analysisState.completed}/${analysisState.total}…",
+                            fontFamily = JetBrainsMono,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.testTag("analysis_progress_text")
+                        )
+                        TextButton(
+                            onClick = onCancel,
+                            modifier = Modifier.testTag("cancel_analysis_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(stringResource(R.string.action_cancel))
+                        }
+                    }
+                    LinearProgressIndicator(
+                        progress = { fraction },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(end = 8.dp)
+                    )
+                }
+            }
+            is MainlineAnalysisState.Cancelled -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Analysis paused (${analysisState.completed}/${analysisState.total})",
+                        fontFamily = JetBrainsMono,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("analysis_paused_text")
+                    )
+                    TextButton(
+                        onClick = onResume,
+                        modifier = Modifier.testTag("resume_analysis_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Resume")
+                    }
+                }
+            }
+            is MainlineAnalysisState.Completed -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.CheckCircle,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = "Analyzed ${analysisState.total}/${analysisState.total} moves",
+                        fontFamily = JetBrainsMono,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("analysis_completed_badge")
+                    )
+                }
+            }
+            MainlineAnalysisState.Idle -> Unit
         }
     }
 }

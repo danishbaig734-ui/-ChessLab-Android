@@ -27,6 +27,7 @@ import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.AltRoute
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Reply
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -49,11 +50,14 @@ import androidx.compose.ui.res.painterResource
 import com.example.R
 import com.example.chesslab.chess.analysis.MoveClassification
 import com.example.chesslab.chess.analysis.OpeningInfo
+import com.example.chesslab.chess.analysis.cache.MoveFeedbackState
 import com.example.chesslab.chess.model.ExplorationBranch
 import com.example.chesslab.chess.model.GameMove
 import com.example.chesslab.chess.model.PieceColor
+import com.example.chesslab.chess.rules.FenCodec
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.LocalChessLabExtras
+import java.util.Locale
 
 private data class MovePairRow(
     val fullMoveNumber: Int,
@@ -75,6 +79,7 @@ fun MoveHistoryPanel(
     onResetBranch: () -> Unit,
     compactHorizontal: Boolean,
     moveClassifications: Map<Int, MoveClassification> = emptyMap(),
+    variationFeedbacks: Map<String, MoveFeedbackState> = emptyMap(),
     detectedOpening: OpeningInfo? = null,
     modifier: Modifier = Modifier
 ) {
@@ -129,6 +134,7 @@ fun MoveHistoryPanel(
                         branch = branch,
                         isExploring = isExploring,
                         branchOffset = branchOffset,
+                        variationFeedbacks = variationFeedbacks,
                         onSelectBranchOffset = onSelectBranchOffset,
                         onReturnToMainline = onReturnToMainline,
                         onUndoExploration = onUndoExploration,
@@ -176,6 +182,7 @@ private fun ExplorationBranchStrip(
     branch: ExplorationBranch,
     isExploring: Boolean,
     branchOffset: Int,
+    variationFeedbacks: Map<String, MoveFeedbackState>,
     onSelectBranchOffset: (Int) -> Unit,
     onReturnToMainline: () -> Unit,
     onUndoExploration: () -> Unit,
@@ -269,6 +276,12 @@ private fun ExplorationBranchStrip(
                     "${gm.fullMoveNumber}..."
                 } else ""
 
+                val parentPos = branch.positionAtOffset(idx)
+                val varKey = "${FenCodec.toNormalizedPositionKey(parentPos)}|${gm.move.uci.lowercase(Locale.US)}"
+                val feedback = variationFeedbacks[varKey]
+                val cachedClass = (feedback as? MoveFeedbackState.Cached)?.classification
+                val isAnalyzingMove = feedback is MoveFeedbackState.Analyzing
+
                 MovePill(
                     label = if (prefix.isNotEmpty()) "$prefix ${gm.san}" else gm.san,
                     isSelected = isSelected,
@@ -276,6 +289,8 @@ private fun ExplorationBranchStrip(
                     selectedFg = Color(0xFF1E1405),
                     normalFg = MaterialTheme.colorScheme.onSurface,
                     tag = "branch_move_${idx + 1}",
+                    classification = cachedClass,
+                    isAnalyzing = isAnalyzingMove,
                     onClick = { onSelectBranchOffset(idx + 1) }
                 )
             }
@@ -451,6 +466,7 @@ private fun MovePill(
     normalFg: Color,
     tag: String,
     classification: MoveClassification? = null,
+    isAnalyzing: Boolean = false,
     onClick: () -> Unit
 ) {
     Box(
@@ -475,7 +491,13 @@ private fun MovePill(
                 color = if (isSelected) selectedFg else normalFg,
                 maxLines = 1
             )
-            if (classification != null) {
+            if (isAnalyzing) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(11.dp),
+                    strokeWidth = 1.5.dp,
+                    color = if (isSelected) selectedFg else MaterialTheme.colorScheme.primary
+                )
+            } else if (classification != null) {
                 Image(
                     painter = painterResource(classificationDrawableRes(classification)),
                     contentDescription = classificationLabel(classification),

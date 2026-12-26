@@ -441,6 +441,7 @@ class StockfishIntegrationTest {
 
         val vm = ChessLabViewModel(app).apply {
             parseDispatcher = testDispatcher
+            analysisDispatcher = testDispatcher
             soundController = RecordingSoundController()
             attachStockfishManager(manager)
         }
@@ -630,6 +631,7 @@ class StockfishIntegrationTest {
 
         val vm = ChessLabViewModel(app).apply {
             parseDispatcher = testDispatcher
+            analysisDispatcher = testDispatcher
             soundController = audio
             attachStockfishManager(manager)
         }

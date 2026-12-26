@@ -6,6 +6,9 @@ import com.example.chesslab.chess.analysis.EvalState
 import com.example.chesslab.chess.analysis.MoveClassification
 import com.example.chesslab.chess.analysis.MoveClassifier
 import com.example.chesslab.chess.analysis.OpeningInfo
+import com.example.chesslab.chess.analysis.cache.AnalysisCacheStats
+import com.example.chesslab.chess.analysis.cache.MainlineAnalysisState
+import com.example.chesslab.chess.analysis.cache.MoveFeedbackState
 import com.example.chesslab.chess.analysis.stockfish.StockfishEngineConfig
 import com.example.chesslab.chess.analysis.stockfish.StockfishState
 import com.example.chesslab.chess.model.ChessGame
@@ -19,6 +22,7 @@ import com.example.chesslab.chess.model.PgnWarning
 import com.example.chesslab.chess.model.PieceColor
 import com.example.chesslab.chess.model.Position
 import com.example.chesslab.chess.model.Square
+import com.example.chesslab.chess.rules.FenCodec
 import com.example.chesslab.data.UserSettings
 
 data class PendingPromotion(
@@ -62,11 +66,15 @@ data class ChessLabUiState(
     val moveEvaluationScores: Map<Int, EngineScore> = emptyMap(),
     val fenEvaluationScores: Map<String, EngineScore> = emptyMap(),
     val moveAccuracies: Map<Int, Double> = emptyMap(),
+    val variationFeedbacks: Map<String, MoveFeedbackState> = emptyMap(),
     val lastMoveClassification: MoveClassification? = null,
     val lastEvaluationScore: EngineScore? = null,
+    val currentMoveFeedback: MoveFeedbackState = MoveFeedbackState.Unanalyzed,
     val detectedOpening: OpeningInfo? = null,
     val isAnalyzingGame: Boolean = false,
-    val analysisProgress: Pair<Int, Int>? = null
+    val analysisProgress: Pair<Int, Int>? = null,
+    val mainlineAnalysisState: MainlineAnalysisState = MainlineAnalysisState.Idle,
+    val analysisCacheStats: AnalysisCacheStats = AnalysisCacheStats()
 ) {
     val hasImportedGame: Boolean
         get() = game.rawPgn.isNotBlank() || game.moves.isNotEmpty() || game.isCustomStartPosition
@@ -113,11 +121,12 @@ data class ChessLabUiState(
 
     val evalState: EvalState
         get() {
+            val normKey = FenCodec.toNormalizedPositionKey(currentPosition)
             val cachedScore = if (isExploring) {
-                fenEvaluationScores[currentPosition.toFen()] ?: lastEvaluationScore
+                fenEvaluationScores[normKey] ?: lastEvaluationScore
             } else {
                 moveEvaluationScores[currentPly]
-                    ?: fenEvaluationScores[currentPosition.toFen()]
+                    ?: fenEvaluationScores[normKey]
                     ?: lastEvaluationScore
             }
             return EvalBarMapper.from(currentStatus, cachedScore)

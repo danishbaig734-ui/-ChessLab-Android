@@ -25,6 +25,7 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.RestartAlt
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -37,6 +38,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,6 +55,9 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
 import com.example.R
 import com.example.chesslab.audio.SoundEvent
+import com.example.chesslab.chess.analysis.cache.AnalysisCache
+import com.example.chesslab.chess.analysis.cache.AnalysisCacheStats
+import com.example.chesslab.chess.analysis.cache.MainlineAnalysisState
 import com.example.chesslab.chess.analysis.stockfish.StockfishEngineConfig
 import com.example.chesslab.chess.analysis.stockfish.StockfishState
 import com.example.chesslab.chess.model.UserPerspective
@@ -100,14 +108,18 @@ fun SettingsSheet(
     hasGameMoves: Boolean = false,
     isAnalyzingGame: Boolean = false,
     analysisProgress: Pair<Int, Int>? = null,
+    mainlineAnalysisState: MainlineAnalysisState = MainlineAnalysisState.Idle,
+    analysisCacheStats: AnalysisCacheStats = AnalysisCacheStats(),
     whiteAccuracy: Double? = null,
     blackAccuracy: Double? = null,
     onAnalyzeGame: () -> Unit = {},
     onStopGameAnalysis: () -> Unit = {},
+    onClearAnalysisCache: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val extras = LocalChessLabExtras.current
+    var showClearCacheConfirm by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -157,10 +169,13 @@ fun SettingsSheet(
                 hasGameMoves = hasGameMoves,
                 isAnalyzingGame = isAnalyzingGame,
                 analysisProgress = analysisProgress,
+                mainlineAnalysisState = mainlineAnalysisState,
+                analysisCacheStats = analysisCacheStats,
                 whiteAccuracy = whiteAccuracy,
                 blackAccuracy = blackAccuracy,
                 onAnalyzeGame = onAnalyzeGame,
-                onStopGameAnalysis = onStopGameAnalysis
+                onStopGameAnalysis = onStopGameAnalysis,
+                onRequestClearCache = { showClearCacheConfirm = true }
             )
 
             Spacer(modifier = Modifier.height(14.dp))
@@ -497,6 +512,35 @@ fun SettingsSheet(
             )
         }
     }
+
+    if (showClearCacheConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearCacheConfirm = false },
+            modifier = Modifier.testTag("clear_cache_confirm_dialog"),
+            title = { Text("Clear analysis cache?") },
+            text = {
+                Text(
+                    "This removes all ${analysisCacheStats.positionCount} cached position evaluations and ${analysisCacheStats.classificationCount} move classifications from disk."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearCacheConfirm = false
+                        onClearAnalysisCache()
+                    },
+                    modifier = Modifier.testTag("confirm_clear_cache_button")
+                ) {
+                    Text("Clear", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearCacheConfirm = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -592,14 +636,17 @@ private fun StockfishEngineSection(
     hasGameMoves: Boolean,
     isAnalyzingGame: Boolean,
     analysisProgress: Pair<Int, Int>?,
+    mainlineAnalysisState: MainlineAnalysisState,
+    analysisCacheStats: AnalysisCacheStats,
     whiteAccuracy: Double?,
     blackAccuracy: Double?,
     onAnalyzeGame: () -> Unit,
-    onStopGameAnalysis: () -> Unit
+    onStopGameAnalysis: () -> Unit,
+    onRequestClearCache: () -> Unit
 ) {
     val statusText = when {
         isAnalyzingGame && analysisProgress != null ->
-            "Reviewing game… ${analysisProgress.first}/${analysisProgress.second}"
+            "Analyzing… ${analysisProgress.first}/${analysisProgress.second}"
         state is StockfishState.Idle -> "Bundled engine (${deviceAbi ?: "unsupported ABI"})"
         state is StockfishState.Checking -> "Checking bundled binary…"
         state is StockfishState.Verifying -> state.label
@@ -673,7 +720,45 @@ private fun StockfishEngineSection(
                 .testTag("stockfish_analyze_game_button")
         ) {
             Text(
-                text = if (isAnalyzingGame) "Stop Game Review" else "Review Full Game",
+                text = when {
+                    isAnalyzingGame -> "Stop Game Review"
+                    mainlineAnalysisState is MainlineAnalysisState.Cancelled -> "Resume Game Review"
+                    else -> "Review Full Game"
+                },
+                maxLines = 1
+            )
+        }
+    }
+
+    Spacer(modifier = Modifier.height(8.dp))
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "Analysis cache",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = AnalysisCache.formatStatsSummary(analysisCacheStats),
+                fontFamily = JetBrainsMono,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("analysis_cache_stats")
+            )
+        }
+        OutlinedButton(
+            onClick = onRequestClearCache,
+            enabled = !analysisCacheStats.isEmpty,
+            modifier = Modifier.testTag("clear_analysis_cache_button")
+        ) {
+            Text(
+                text = "Clear analysis cache",
+                color = if (!analysisCacheStats.isEmpty) MaterialTheme.colorScheme.error
+                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
                 maxLines = 1
             )
         }
