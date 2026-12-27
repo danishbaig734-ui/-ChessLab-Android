@@ -215,7 +215,7 @@ class GameReviewFlowTest {
 
         composeRule.onNodeWithTag("saved_games_list").assertIsDisplayed()
         composeRule.onNodeWithText("Alice vs Bob").assertIsDisplayed()
-        composeRule.onNodeWithText("analysis completed").assertIsDisplayed()
+        composeRule.onNodeWithText("Analyzed").assertIsDisplayed()
         composeRule.onNodeWithTag("saved_game_card_game_abc").performClick()
         assertEquals("game_abc", openedId)
 

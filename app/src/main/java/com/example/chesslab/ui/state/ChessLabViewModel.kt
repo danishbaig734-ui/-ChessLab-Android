@@ -445,10 +445,12 @@ class ChessLabViewModel @JvmOverloads constructor(
             _uiState.update {
                 it.copy(
                     moveClassifications = emptyMap(),
+                    moveBestMoves = emptyMap(),
                     moveEvaluationScores = emptyMap(),
                     fenEvaluationScores = emptyMap(),
                     moveAccuracies = emptyMap(),
                     variationFeedbacks = emptyMap(),
+                    variationBestMoves = emptyMap(),
                     lastMoveClassification = null,
                     lastEvaluationScore = null,
                     currentMoveFeedback = MoveFeedbackState.Unanalyzed,
@@ -513,10 +515,12 @@ class ChessLabViewModel @JvmOverloads constructor(
                     _uiState.update {
                         it.copy(
                             moveClassifications = emptyMap(),
+                            moveBestMoves = emptyMap(),
                             moveEvaluationScores = emptyMap(),
                             fenEvaluationScores = emptyMap(),
                             moveAccuracies = emptyMap(),
                             variationFeedbacks = emptyMap(),
+                            variationBestMoves = emptyMap(),
                             lastMoveClassification = null,
                             lastEvaluationScore = null,
                             currentMoveFeedback = MoveFeedbackState.Unanalyzed,
@@ -649,10 +653,12 @@ class ChessLabViewModel @JvmOverloads constructor(
                     _uiState.update {
                         it.copy(
                             moveClassifications = emptyMap(),
+                            moveBestMoves = emptyMap(),
                             moveEvaluationScores = emptyMap(),
                             fenEvaluationScores = emptyMap(),
                             moveAccuracies = emptyMap(),
                             variationFeedbacks = emptyMap(),
+                            variationBestMoves = emptyMap(),
                             lastMoveClassification = null,
                             lastEvaluationScore = null,
                             currentMoveFeedback = MoveFeedbackState.Unanalyzed,
@@ -762,10 +768,12 @@ class ChessLabViewModel @JvmOverloads constructor(
         _uiState.update {
             it.copy(
                 moveClassifications = emptyMap(),
+                moveBestMoves = emptyMap(),
                 moveEvaluationScores = emptyMap(),
                 fenEvaluationScores = emptyMap(),
                 moveAccuracies = emptyMap(),
                 variationFeedbacks = emptyMap(),
+                variationBestMoves = emptyMap(),
                 lastMoveClassification = null,
                 lastEvaluationScore = null,
                 currentMoveFeedback = MoveFeedbackState.Unanalyzed,
@@ -1384,6 +1392,7 @@ class ChessLabViewModel @JvmOverloads constructor(
     fun toggleLegalMoves() = updateSetting { it.copy(showLegalMoves = !it.showLegalMoves) }
     fun toggleGameInfo() = updateSetting { it.copy(showGameInfo = !it.showGameInfo) }
     fun toggleEvaluationBar() = updateSetting { it.copy(showEvaluationBar = !it.showEvaluationBar) }
+    fun toggleBestMoveArrows() = updateSetting { it.copy(showBestMoveArrows = !it.showBestMoveArrows) }
     fun toggleReducedMotion() = updateSetting { it.copy(reducedMotion = !it.reducedMotion) }
     fun setUserPerspective(p: UserPerspective) = updateSetting { it.copy(userPerspective = p) }
 
@@ -1632,6 +1641,13 @@ class ChessLabViewModel @JvmOverloads constructor(
                         } else {
                             current.moveClassifications
                         }
+                        val resolvedBestBefore = res.bestMoveBeforeUci
+                            ?: res.principalVariationsBefore.firstOrNull { it.rank == 1 }?.uciMoves?.firstOrNull()
+                        val updatedBestMoves = if (isMainlineMove && !resolvedBestBefore.isNullOrBlank()) {
+                            current.moveBestMoves + (movePly to resolvedBestBefore)
+                        } else {
+                            current.moveBestMoves
+                        }
                         var updatedEvalMap = current.moveEvaluationScores
                         if (isMainlineMove) {
                             if (movePly == 1 && res.scoreBefore != null && !updatedEvalMap.containsKey(0)) {
@@ -1665,16 +1681,23 @@ class ChessLabViewModel @JvmOverloads constructor(
                         } else {
                             current.variationFeedbacks
                         }
+                        val updatedVarBestMoves = if (!isMainlineMove && !resolvedBestBefore.isNullOrBlank()) {
+                            current.variationBestMoves + (varKey to resolvedBestBefore)
+                        } else {
+                            current.variationBestMoves
+                        }
                         val currentNorm = FenCodec.toNormalizedPositionKey(current.currentPosition)
                         val viewingAfter = currentNorm == afterNorm
                         val viewingBefore = currentNorm == beforeNorm
                         current.copy(
                             moveClassifications = updatedClassMap,
+                            moveBestMoves = updatedBestMoves,
                             moveEvaluationScores = updatedEvalMap,
                             fenEvaluationScores = updatedFenMap,
                             fenPrincipalVariations = updatedFenPvs,
                             moveAccuracies = updatedAccMap,
                             variationFeedbacks = updatedVarFeedbacks,
+                            variationBestMoves = updatedVarBestMoves,
                             lastMoveClassification = if (viewingAfter) res.classification else current.lastMoveClassification,
                             lastEvaluationScore = when {
                                 viewingAfter -> res.scoreAfter
@@ -1769,11 +1792,13 @@ class ChessLabViewModel @JvmOverloads constructor(
             _uiState.update {
                 it.copy(
                     moveClassifications = emptyMap(),
+                    moveBestMoves = emptyMap(),
                     moveEvaluationScores = emptyMap(),
                     fenEvaluationScores = emptyMap(),
                     fenPrincipalVariations = emptyMap(),
                     moveAccuracies = emptyMap(),
                     variationFeedbacks = emptyMap(),
+                    variationBestMoves = emptyMap(),
                     lastMoveClassification = null,
                     lastEvaluationScore = null,
                     currentMoveFeedback = MoveFeedbackState.Unanalyzed,
@@ -1823,6 +1848,7 @@ class ChessLabViewModel @JvmOverloads constructor(
             // back to any previously cached depth so the user never loses existing analysis when
             // changing engine depth.
             val hydratedClassMap = LinkedHashMap<Int, MoveClassification>()
+            val hydratedBestMoves = LinkedHashMap<Int, String>()
             val hydratedMoveScores = LinkedHashMap<Int, EngineScore>()
             val hydratedFenScores = LinkedHashMap<String, EngineScore>()
             val hydratedFenPvs = LinkedHashMap<String, List<com.example.chesslab.chess.analysis.PrincipalVariation>>()
@@ -1841,6 +1867,7 @@ class ChessLabViewModel @JvmOverloads constructor(
                 }
             }
 
+            var prevDisplayPosEval = cached0
             var posBefore = gameSnapshot.initialPosition
             for (gm in moves) {
                 if (!isActive) return@launch
@@ -1887,6 +1914,12 @@ class ChessLabViewModel @JvmOverloads constructor(
                 if (displayClass != null && (isTerminalAfter || displayPosEval != null)) {
                     hydratedClassMap[ply] = displayClass.classification
                     displayClass.accuracy?.let { hydratedAccMap[ply] = it }
+                    val bestBefore = prevDisplayPosEval?.principalVariations?.firstOrNull { it.rank == 1 }?.uciMoves?.firstOrNull()
+                        ?: prevDisplayPosEval?.bestMoveUci
+                        ?: displayClass.bestMoveBeforeUci
+                    if (!bestBefore.isNullOrBlank()) {
+                        hydratedBestMoves[ply] = bestBefore
+                    }
                     if (ply == 1 && !hydratedMoveScores.containsKey(0) && displayClass.whiteCpBefore != null) {
                         val beforeScore = MoveClassifier.fromWhiteCentipawns(displayClass.whiteCpBefore)
                         hydratedMoveScores[0] = beforeScore
@@ -1897,6 +1930,7 @@ class ChessLabViewModel @JvmOverloads constructor(
                         hydratedFenScores[afterNorm] = displayClass.scoreAfterWhitePov
                     }
                 }
+                prevDisplayPosEval = displayPosEval
                 posBefore = afterPos
             }
 
@@ -1907,6 +1941,7 @@ class ChessLabViewModel @JvmOverloads constructor(
                 _uiState.update { current ->
                     if (current.game.id != gameId) return@update current
                     val mergedClass = current.moveClassifications + hydratedClassMap
+                    val mergedBestMoves = current.moveBestMoves + hydratedBestMoves
                     val mergedMoveEval = current.moveEvaluationScores + hydratedMoveScores
                     val mergedFenEval = current.fenEvaluationScores + hydratedFenScores
                     val mergedFenPvs = current.fenPrincipalVariations + hydratedFenPvs
@@ -1916,6 +1951,7 @@ class ChessLabViewModel @JvmOverloads constructor(
                     if (current.isExploring) {
                         current.copy(
                             moveClassifications = mergedClass,
+                            moveBestMoves = mergedBestMoves,
                             moveEvaluationScores = mergedMoveEval,
                             fenEvaluationScores = mergedFenEval,
                             fenPrincipalVariations = mergedFenPvs,
@@ -1935,6 +1971,7 @@ class ChessLabViewModel @JvmOverloads constructor(
                         }
                         current.copy(
                             moveClassifications = mergedClass,
+                            moveBestMoves = mergedBestMoves,
                             moveEvaluationScores = mergedMoveEval,
                             fenEvaluationScores = mergedFenEval,
                             fenPrincipalVariations = mergedFenPvs,
@@ -2090,6 +2127,13 @@ class ChessLabViewModel @JvmOverloads constructor(
                                 _uiState.update { current ->
                                     if (current.game.id != gameId) return@update current
                                     val nextClass = current.moveClassifications + (ply to res.classification)
+                                    val bestBefore = res.bestMoveBeforeUci
+                                        ?: res.principalVariationsBefore.firstOrNull { it.rank == 1 }?.uciMoves?.firstOrNull()
+                                    val nextBestMoves = if (!bestBefore.isNullOrBlank()) {
+                                        current.moveBestMoves + (ply to bestBefore)
+                                    } else {
+                                        current.moveBestMoves
+                                    }
                                     var nextEval = current.moveEvaluationScores
                                     if (res.scoreBefore != null && !nextEval.containsKey(ply - 1)) {
                                         nextEval = nextEval + ((ply - 1) to res.scoreBefore)
@@ -2131,6 +2175,7 @@ class ChessLabViewModel @JvmOverloads constructor(
                                     )
                                     current.copy(
                                         moveClassifications = nextClass,
+                                        moveBestMoves = nextBestMoves,
                                         moveEvaluationScores = nextEval,
                                         fenEvaluationScores = nextFenMap,
                                         fenPrincipalVariations = nextFenPvs,
@@ -2342,6 +2387,10 @@ class ChessLabViewModel @JvmOverloads constructor(
             } else null
 
             if (cachedClass != null && (isTerminalAfter || cachedAfter != null)) {
+                val cachedBefore = stockfishManager.getCachedPositionEval(posBefore, evalConfig)
+                val cachedBestBefore = cachedBefore?.principalVariations?.firstOrNull { it.rank == 1 }?.uciMoves?.firstOrNull()
+                    ?: cachedBefore?.bestMoveUci
+                    ?: cachedClass.bestMoveBeforeUci
                 val scoreAfter = if (isTerminalAfter) {
                     if (ChessRules.isInCheck(posAfter, posAfter.sideToMove)) EngineScore.MateIn(0)
                     else EngineScore.Centipawns(0)
@@ -2360,10 +2409,11 @@ class ChessLabViewModel @JvmOverloads constructor(
                     beforeNorm = beforeNorm,
                     afterNorm = afterNorm,
                     feedback = feedback,
-                    scoreBefore = null,
+                    scoreBefore = cachedBefore?.scoreWhitePov,
                     scoreAfter = scoreAfter,
-                    pvsBefore = emptyList(),
-                    pvsAfter = cachedAfter?.principalVariations ?: emptyList()
+                    pvsBefore = cachedBefore?.principalVariations ?: emptyList(),
+                    pvsAfter = cachedAfter?.principalVariations ?: emptyList(),
+                    bestMoveBeforeUci = cachedBestBefore
                 )
                 return@launch
             }
@@ -2429,7 +2479,9 @@ class ChessLabViewModel @JvmOverloads constructor(
                             scoreBefore = res.scoreBefore,
                             scoreAfter = res.scoreAfter,
                             pvsBefore = res.principalVariationsBefore,
-                            pvsAfter = res.principalVariationsAfter
+                            pvsAfter = res.principalVariationsAfter,
+                            bestMoveBeforeUci = res.bestMoveBeforeUci
+                                ?: res.principalVariationsBefore.firstOrNull { it.rank == 1 }?.uciMoves?.firstOrNull()
                         )
                         if (res.classification == MoveClassification.BRILLIANT &&
                             activeVariationKey(_uiState.value) == varKey
@@ -2472,7 +2524,8 @@ class ChessLabViewModel @JvmOverloads constructor(
         scoreBefore: EngineScore?,
         scoreAfter: EngineScore?,
         pvsBefore: List<com.example.chesslab.chess.analysis.PrincipalVariation> = emptyList(),
-        pvsAfter: List<com.example.chesslab.chess.analysis.PrincipalVariation> = emptyList()
+        pvsAfter: List<com.example.chesslab.chess.analysis.PrincipalVariation> = emptyList(),
+        bestMoveBeforeUci: String? = null
     ) {
         _uiState.update { current ->
             if (token != variationRequestToken) return@update current
@@ -2483,11 +2536,17 @@ class ChessLabViewModel @JvmOverloads constructor(
             if (pvsBefore.isNotEmpty()) nextFenPvs = nextFenPvs + (beforeNorm to pvsBefore)
             if (pvsAfter.isNotEmpty()) nextFenPvs = nextFenPvs + (afterNorm to pvsAfter)
             val nextVarFeedbacks = current.variationFeedbacks + (varKey to feedback)
+            val nextVarBestMoves = if (!bestMoveBeforeUci.isNullOrBlank()) {
+                current.variationBestMoves + (varKey to bestMoveBeforeUci)
+            } else {
+                current.variationBestMoves
+            }
             val isViewingThisVariation = activeVariationKey(current) == varKey
             current.copy(
                 fenEvaluationScores = nextFenMap,
                 fenPrincipalVariations = nextFenPvs,
                 variationFeedbacks = nextVarFeedbacks,
+                variationBestMoves = nextVarBestMoves,
                 lastMoveClassification = if (isViewingThisVariation) feedback.classification else current.lastMoveClassification,
                 lastEvaluationScore = if (isViewingThisVariation) scoreAfter else current.lastEvaluationScore,
                 currentMoveFeedback = if (isViewingThisVariation) feedback else current.currentMoveFeedback

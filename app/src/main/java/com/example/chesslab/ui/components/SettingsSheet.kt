@@ -78,6 +78,7 @@ fun SettingsSheet(
     onToggleLegalMoves: () -> Unit,
     onToggleGameInfo: () -> Unit = {},
     onToggleEvaluationBar: () -> Unit = {},
+    onToggleBestMoveArrows: () -> Unit = {},
     onToggleReducedMotion: () -> Unit,
     onSelectPerspective: (UserPerspective) -> Unit,
     onToggleSoundMaster: () -> Unit,
@@ -547,6 +548,12 @@ fun SettingsSheet(
                 checked = settings.showEvaluationBar,
                 onToggle = onToggleEvaluationBar,
                 tag = "toggle_evaluation_bar"
+            )
+            ToggleRow(
+                label = stringResource(R.string.label_show_best_move_arrows),
+                checked = settings.showBestMoveArrows,
+                onToggle = onToggleBestMoveArrows,
+                tag = "toggle_best_move_arrows"
             )
 
             Spacer(modifier = Modifier.height(14.dp))

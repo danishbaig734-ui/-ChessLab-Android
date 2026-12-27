@@ -55,6 +55,7 @@
     <string name="label_show_legal_moves">Show legal moves</string>
     <string name="label_show_game_info">Show game info</string>
     <string name="label_show_evaluation_bar">Show evaluation bar</string>
+    <string name="label_show_best_move_arrows">Best move arrows</string>
     <string name="label_game_actions">Game &amp; Export</string>
     <string name="label_multi_game_title">Select Game</string>
     <string name="label_architecture_note">Version 1 · Offline analysis board</string>
@@ -79,8 +80,8 @@
     <string name="label_game_review_title">Game Review</string>
     <string name="label_recent_games">Your Games</string>
     <string name="label_recent_games_subtitle">Previously imported &amp; cached games</string>
-    <string name="label_no_saved_games_title">No games yet</string>
-    <string name="label_no_saved_games_body">Tap Import Game below to paste a PGN, run Stockfish analysis, and save it here for instant review.</string>
+    <string name="label_no_saved_games_title">No saved games yet</string>
+    <string name="label_no_saved_games_body">Import a PGN from Chess.com, Lichess, or a file to analyze with Stockfish and save here for review.</string>
     <string name="msg_pgn_received">PGN received — tap Start Analysis</string>
     <string name="msg_pgn_share_empty">No PGN text found in the shared item.</string>
     <string name="msg_pgn_share_read_failed">Could not read the shared PGN file.</string>
@@ -114,4 +115,11 @@
     <string name="label_ask_won_or_lost_sub">Result "%1$s" couldn\'t be resolved from previous games.</string>
     <string name="action_won">Won</string>
     <string name="action_lost">Lost</string>
+    <string name="label_date_today">Today</string>
+    <string name="label_date_yesterday">Yesterday</string>
+    <string name="label_date_unknown">Unknown date</string>
+    <string name="label_status_analyzed">Analyzed</string>
+    <string name="label_status_not_analyzed">Not analyzed</string>
+    <string name="label_status_partial">Partial %1$d/%2$d</string>
+    <string name="label_moves_count">%1$d moves</string>
 </resources>

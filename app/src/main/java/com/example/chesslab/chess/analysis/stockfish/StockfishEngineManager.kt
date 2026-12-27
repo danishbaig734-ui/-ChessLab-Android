@@ -318,6 +318,9 @@ class StockfishEngineManager(
                 cachedClass.classification
             }
 
+            val bestMoveBeforeResolved = pvsBefore.firstOrNull { it.rank == 1 }?.uciMoves?.firstOrNull()
+                ?: cachedBefore?.bestMoveUci
+                ?: cachedClass.bestMoveBeforeUci
             return Result.success(
                 MoveClassificationResult(
                     classification = effectiveClassification,
@@ -325,7 +328,8 @@ class StockfishEngineManager(
                     accuracy = cachedClass.accuracy,
                     scoreBefore = scoreBefore,
                     principalVariationsBefore = pvsBefore,
-                    principalVariationsAfter = pvsAfter
+                    principalVariationsAfter = pvsAfter,
+                    bestMoveBeforeUci = bestMoveBeforeResolved
                 )
             )
         }
@@ -498,7 +502,8 @@ class StockfishEngineManager(
                 accuracy = moveAccuracy,
                 scoreBefore = beforeResolved.scoreWhitePov,
                 principalVariationsBefore = beforeResolved.principalVariations,
-                principalVariationsAfter = afterPvs
+                principalVariationsAfter = afterPvs,
+                bestMoveBeforeUci = beforeResolved.bestMoveUci
             )
         )
     }

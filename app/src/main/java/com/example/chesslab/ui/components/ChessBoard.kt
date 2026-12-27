@@ -35,6 +35,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -90,7 +92,8 @@ fun ChessBoard(
     onSquareTapped: (Square) -> Unit,
     onPieceDragged: (from: Square, to: Square) -> Unit,
     modifier: Modifier = Modifier,
-    lastMoveClassification: MoveClassification? = null
+    lastMoveClassification: MoveClassification? = null,
+    bestMoveArrowState: State<BestMoveArrow?>? = null
 ) {
     val extras = LocalChessLabExtras.current
     val boardColors = extras.boardColors
@@ -284,6 +287,18 @@ fun ChessBoard(
             draggingFromState = draggingFromState,
             modifier = Modifier.fillMaxSize()
         )
+
+        // Layer 4.3: Best-move arrow overlay above pieces (reads arrow state strictly in draw phase)
+        if (bestMoveArrowState != null) {
+            BestMoveArrowOverlayLayer(
+                arrowState = bestMoveArrowState,
+                flipped = flipped,
+                arrowColor = extras.wonAccent.copy(alpha = BestMoveArrowDefaults.ARROW_ALPHA),
+                modifier = Modifier
+                    .matchParentSize()
+                    .zIndex(4.3f)
+            )
+        }
 
         // Layer 4.5: On-board move classification badge anchored at the top-right corner of lastMove.to
         if (lastMove != null && lastMoveClassification != null) {
@@ -725,6 +740,47 @@ private fun MoveClassificationBadgeLayer(
                     }
                 }
                 .testTag("board_classification_badge")
+        )
+    }
+}
+
+@Composable
+private fun BestMoveArrowOverlayLayer(
+    arrowState: State<BestMoveArrow?>,
+    flipped: Boolean,
+    arrowColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val geometry = remember { BestMoveArrowGeometry() }
+    val cachedStroke = remember { arrayOfNulls<Stroke>(1) }
+    val cachedStrokeWidth = remember { floatArrayOf(-1f) }
+
+    Canvas(
+        modifier = modifier.testTag("best_move_arrow_overlay")
+    ) {
+        val arrow = arrowState.value ?: return@Canvas
+        if (!geometry.updateIfChanged(arrow, flipped, size.width, size.height)) return@Canvas
+
+        val strokeWidth = geometry.shaftWidthPx
+        var stroke = cachedStroke[0]
+        if (stroke == null || cachedStrokeWidth[0] != strokeWidth) {
+            stroke = Stroke(
+                width = strokeWidth,
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round
+            )
+            cachedStroke[0] = stroke
+            cachedStrokeWidth[0] = strokeWidth
+        }
+
+        drawPath(
+            path = geometry.shaftPath,
+            color = arrowColor,
+            style = stroke
+        )
+        drawPath(
+            path = geometry.headPath,
+            color = arrowColor
         )
     }
 }

@@ -120,6 +120,7 @@ data class MoveClassificationResult(
     val accuracy: Double?,
     val scoreBefore: EngineScore? = null,
     val principalVariationsBefore: List<com.example.chesslab.chess.analysis.PrincipalVariation> = emptyList(),
-    val principalVariationsAfter: List<com.example.chesslab.chess.analysis.PrincipalVariation> = emptyList()
+    val principalVariationsAfter: List<com.example.chesslab.chess.analysis.PrincipalVariation> = emptyList(),
+    val bestMoveBeforeUci: String? = null
 )
 

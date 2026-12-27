@@ -53,9 +53,11 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -364,6 +366,7 @@ fun ChessLabScreen(
             onToggleLegalMoves = viewModel::toggleLegalMoves,
             onToggleGameInfo = viewModel::toggleGameInfo,
             onToggleEvaluationBar = viewModel::toggleEvaluationBar,
+            onToggleBestMoveArrows = viewModel::toggleBestMoveArrows,
             onToggleReducedMotion = viewModel::toggleReducedMotion,
             onSelectPerspective = viewModel::setUserPerspective,
             onToggleSoundMaster = viewModel::toggleSoundMaster,
@@ -668,6 +671,10 @@ private fun BoardWithEvalBar(
     modifier: Modifier = Modifier
 ) {
     val showEvalBar = state.settings.showEvaluationBar
+    val latestStateRef = rememberUpdatedState(state)
+    val bestMoveArrowState = remember {
+        derivedStateOf { latestStateRef.value.currentBestMoveArrow }
+    }
     val evalState = remember(
         state.currentStatus,
         state.isExploring,
@@ -731,6 +738,7 @@ private fun BoardWithEvalBar(
                 onSquareTapped = viewModel::onSquareTapped,
                 onPieceDragged = viewModel::onPieceDragged,
                 lastMoveClassification = state.lastMoveClassification,
+                bestMoveArrowState = bestMoveArrowState,
                 modifier = Modifier.size(boardSizeDp)
             )
         }

@@ -31,6 +31,9 @@ import com.example.chesslab.data.GameOutcome
 import com.example.chesslab.data.GameOutcomeResolver
 import com.example.chesslab.data.SavedGameRecord
 import com.example.chesslab.data.UserSettings
+import com.example.chesslab.ui.components.BestMoveArrow
+import com.example.chesslab.ui.components.BestMoveArrowResolver
+import java.util.Locale
 
 enum class AppDestination {
     HOME,
@@ -93,11 +96,13 @@ data class ChessLabUiState(
     val stockfishDeviceAbi: String? = null,
     val stockfishAutoAnalyze: Boolean = false,
     val moveClassifications: Map<Int, MoveClassification> = emptyMap(),
+    val moveBestMoves: Map<Int, String> = emptyMap(),
     val moveEvaluationScores: Map<Int, EngineScore> = emptyMap(),
     val fenEvaluationScores: Map<String, EngineScore> = emptyMap(),
     val fenPrincipalVariations: Map<String, List<PrincipalVariation>> = emptyMap(),
     val moveAccuracies: Map<Int, Double> = emptyMap(),
     val variationFeedbacks: Map<String, MoveFeedbackState> = emptyMap(),
+    val variationBestMoves: Map<String, String> = emptyMap(),
     val lastMoveClassification: MoveClassification? = null,
     val lastEvaluationScore: EngineScore? = null,
     val currentMoveFeedback: MoveFeedbackState = MoveFeedbackState.Unanalyzed,
@@ -206,6 +211,38 @@ data class ChessLabUiState(
 
     val currentPrincipalVariations: List<PrincipalVariation>
         get() = fenPrincipalVariations[FenCodec.toNormalizedPositionKey(currentPosition)] ?: emptyList()
+
+    val currentBestMoveArrow: BestMoveArrow?
+        get() {
+            if (!settings.showBestMoveArrows) return null
+            if (currentStatus !is GameStatus.Active && currentStatus !is GameStatus.Check) return null
+            val lastMoveEntry = lastAppliedMove ?: return null
+            val playedUci = lastMoveEntry.move.uci
+            val positionBefore = if (isExploring && explorationBranch != null && branchOffset > 0) {
+                explorationBranch.positionAtOffset(branchOffset - 1)
+            } else if (!isExploring && currentPly > 0) {
+                game.positionAtPly(currentPly - 1)
+            } else {
+                return null
+            }
+            val beforeNorm = FenCodec.toNormalizedPositionKey(positionBefore)
+            val bestMoveUci = if (isExploring) {
+                val varKey = "$beforeNorm|${playedUci.lowercase(Locale.US)}"
+                variationBestMoves[varKey]
+                    ?: fenPrincipalVariations[beforeNorm]?.firstOrNull { it.rank == 1 }?.uciMoves?.firstOrNull()
+            } else {
+                moveBestMoves[currentPly]
+                    ?: fenPrincipalVariations[beforeNorm]?.firstOrNull { it.rank == 1 }?.uciMoves?.firstOrNull()
+            }
+            return BestMoveArrowResolver.resolve(
+                showBestMoveArrows = settings.showBestMoveArrows,
+                currentStatus = currentStatus,
+                playedMoveUci = playedUci,
+                bestMoveUci = bestMoveUci,
+                classification = lastMoveClassification,
+                positionBefore = positionBefore
+            )
+        }
 
     val evalState: EvalState
         get() {

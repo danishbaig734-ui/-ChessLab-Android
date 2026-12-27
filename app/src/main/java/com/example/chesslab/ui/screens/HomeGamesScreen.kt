@@ -1,6 +1,7 @@
 package com.example.chesslab.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -22,15 +24,19 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.HistoryEdu
 import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -55,20 +61,22 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.chesslab.data.GameOutcome
 import com.example.chesslab.data.GameOutcomeResolver
 import com.example.chesslab.data.SavedGameRecord
-import com.example.chesslab.ui.components.PrimaryGreenButton
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.LocalChessLabExtras
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun HomeGamesScreen(
     savedGames: List<SavedGameRecord>,
@@ -85,6 +93,18 @@ fun HomeGamesScreen(
 ) {
     val extras = LocalChessLabExtras.current
     var pendingDelete by remember { mutableStateOf<SavedGameRecord?>(null) }
+
+    val todayLabel = stringResource(R.string.label_date_today)
+    val yesterdayLabel = stringResource(R.string.label_date_yesterday)
+    val unknownDateLabel = stringResource(R.string.label_date_unknown)
+    val dateGroups = remember(savedGames, todayLabel, yesterdayLabel, unknownDateLabel) {
+        SavedGamesDateGrouper.groupByDate(
+            records = savedGames,
+            todayLabel = todayLabel,
+            yesterdayLabel = yesterdayLabel,
+            unknownLabel = unknownDateLabel
+        )
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -154,7 +174,11 @@ fun HomeGamesScreen(
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
-                                text = if (playerUsername.isNotBlank()) playerUsername else stringResource(R.string.label_set_username_chip),
+                                text = if (playerUsername.isNotBlank()) {
+                                    playerUsername
+                                } else {
+                                    stringResource(R.string.label_set_username_chip)
+                                },
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurface,
@@ -182,20 +206,45 @@ fun HomeGamesScreen(
                 color = MaterialTheme.colorScheme.background,
                 tonalElevation = 0.dp
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    PrimaryGreenButton(
-                        text = stringResource(R.string.action_import_game),
-                        onClick = onImportGameClick,
-                        modifier = Modifier
-                            .widthIn(max = 560.dp)
-                            .testTag("home_import_game_button")
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
                     )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Button(
+                            onClick = onImportGameClick,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            ),
+                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = 560.dp)
+                                .heightIn(min = 52.dp)
+                                .testTag("home_import_game_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(R.string.action_import_game),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -210,118 +259,93 @@ fun HomeGamesScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .widthIn(max = 600.dp)
-                    .padding(horizontal = 16.dp)
             ) {
-                Row(
+                // Clean header with inline tonal count pill
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 6.dp, bottom = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(horizontal = 16.dp)
+                        .padding(top = 6.dp, bottom = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Column {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Text(
                             text = stringResource(R.string.label_recent_games),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.headlineSmall,
                             color = MaterialTheme.colorScheme.onBackground
                         )
-                        Text(
-                            text = stringResource(R.string.label_recent_games_subtitle),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    if (savedGames.isNotEmpty()) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh
-                        ) {
-                            Text(
-                                text = "${savedGames.size}",
-                                fontFamily = JetBrainsMono,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                            )
+                        if (savedGames.isNotEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                modifier = Modifier.testTag("saved_games_count_pill")
+                            ) {
+                                Text(
+                                    text = "${savedGames.size}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp)
+                                )
+                            }
                         }
                     }
+                    Text(
+                        text = stringResource(R.string.label_recent_games_subtitle),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
 
                 if (savedGames.isEmpty()) {
-                    Box(
+                    EmptySavedGamesState(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier
-                                .padding(horizontal = 24.dp)
-                                .testTag("home_empty_state")
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(20.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainer,
-                                border = BorderStroke(1.dp, extras.hairlineBorder),
-                                modifier = Modifier.size(64.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.HistoryEdu,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier
-                                        .padding(16.dp)
-                                        .size(32.dp)
-                                )
-                            }
-                            Text(
-                                text = stringResource(R.string.label_no_saved_games_title),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onBackground
-                            )
-                            Text(
-                                text = stringResource(R.string.label_no_saved_games_body),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center
-                            )
-                        }
-                    }
+                            .weight(1f)
+                    )
                 } else {
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f)
                             .testTag("saved_games_list"),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        contentPadding = PaddingValues(bottom = 12.dp)
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        items(savedGames, key = { it.id }) { record ->
-                            val isActiveAnalyzing = isAnalyzingGame && activeAnalysisGameId == record.id
-                            val outcome = remember(record, savedGames, playerUsername) {
-                                GameOutcomeResolver.resolveOutcome(record, savedGames, playerUsername)
+                        dateGroups.forEach { group ->
+                            stickyHeader(key = "header_${group.key}") {
+                                DateSectionHeader(
+                                    title = group.label,
+                                    count = group.games.size,
+                                    headerKey = group.key
+                                )
                             }
-                            val isStalemate = remember(record) {
-                                GameOutcomeResolver.isStalemateRecord(record)
+                            items(group.games, key = { it.id }) { record ->
+                                val isActiveAnalyzing = isAnalyzingGame && activeAnalysisGameId == record.id
+                                val outcome = remember(record, savedGames, playerUsername) {
+                                    GameOutcomeResolver.resolveOutcome(record, savedGames, playerUsername)
+                                }
+                                val isStalemate = remember(record) {
+                                    GameOutcomeResolver.isStalemateRecord(record)
+                                }
+                                val needsPrompt = remember(record, savedGames) {
+                                    GameOutcomeResolver.needsManualOutcomePrompt(record, savedGames)
+                                }
+                                SavedGameCard(
+                                    record = record,
+                                    playerUsername = playerUsername,
+                                    outcome = outcome,
+                                    isStalemate = isStalemate,
+                                    needsOutcomePrompt = needsPrompt,
+                                    isAnalyzing = isActiveAnalyzing,
+                                    liveProgress = if (isActiveAnalyzing) activeAnalysisProgress else null,
+                                    onClick = { onOpenSavedGame(record) },
+                                    onDeleteClick = { pendingDelete = record }
+                                )
                             }
-                            val needsPrompt = remember(record, savedGames) {
-                                GameOutcomeResolver.needsManualOutcomePrompt(record, savedGames)
-                            }
-                            SavedGameCard(
-                                record = record,
-                                outcome = outcome,
-                                isStalemate = isStalemate,
-                                needsOutcomePrompt = needsPrompt,
-                                isAnalyzing = isActiveAnalyzing,
-                                liveProgress = if (isActiveAnalyzing) activeAnalysisProgress else null,
-                                onClick = { onOpenSavedGame(record) },
-                                onDeleteClick = { pendingDelete = record }
-                            )
                         }
                     }
                 }
@@ -359,8 +383,82 @@ fun HomeGamesScreen(
 }
 
 @Composable
+private fun DateSectionHeader(
+    title: String,
+    count: Int,
+    headerKey: String
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.background,
+        tonalElevation = 0.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Text(
+            text = "$title · $count",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .padding(top = 6.dp, bottom = 4.dp)
+                .testTag("date_header_$headerKey")
+        )
+    }
+}
+
+@Composable
+private fun EmptySavedGamesState(
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier,
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier
+                .padding(horizontal = 32.dp)
+                .testTag("home_empty_state")
+        ) {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(
+                    width = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                ),
+                modifier = Modifier.size(64.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Outlined.HistoryEdu,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+            }
+            Text(
+                text = stringResource(R.string.label_no_saved_games_title),
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+                textAlign = TextAlign.Center
+            )
+            Text(
+                text = stringResource(R.string.label_no_saved_games_body),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+}
+
+@Composable
 private fun SavedGameCard(
     record: SavedGameRecord,
+    playerUsername: String,
     outcome: GameOutcome,
     isStalemate: Boolean,
     needsOutcomePrompt: Boolean,
@@ -374,23 +472,23 @@ private fun SavedGameCard(
     val effectiveTotal = (liveProgress?.second ?: record.totalPlies).coerceAtLeast(record.totalPlies)
     val effectiveFullyAnalyzed = !isAnalyzing && effectiveTotal > 0 && effectiveDone >= effectiveTotal
 
-    val cardBg = when (outcome) {
-        GameOutcome.WON -> extras.wonContainer
-        GameOutcome.LOST -> extras.lostContainer
-        GameOutcome.STALEMATE -> extras.drawContainer
-        GameOutcome.UNKNOWN -> MaterialTheme.colorScheme.surfaceContainer
-    }
-    val cardBorder = when (outcome) {
-        GameOutcome.WON -> extras.wonBorder
-        GameOutcome.LOST -> extras.lostBorder
-        GameOutcome.STALEMATE -> extras.drawBorder
-        GameOutcome.UNKNOWN -> extras.hairlineBorder
-    }
     val accentColor = when (outcome) {
         GameOutcome.WON -> extras.wonAccent
         GameOutcome.LOST -> extras.lostAccent
         GameOutcome.STALEMATE -> extras.drawAccent
         GameOutcome.UNKNOWN -> null
+    }
+    val badgeBg = when (outcome) {
+        GameOutcome.WON -> extras.wonContainer
+        GameOutcome.LOST -> extras.lostContainer
+        GameOutcome.STALEMATE -> extras.drawContainer
+        GameOutcome.UNKNOWN -> extras.branchContainer
+    }
+    val badgeFg = when (outcome) {
+        GameOutcome.WON -> extras.wonAccent
+        GameOutcome.LOST -> extras.lostAccent
+        GameOutcome.STALEMATE -> extras.drawAccent
+        GameOutcome.UNKNOWN -> extras.branchAccent
     }
     val outcomeLabel = when (outcome) {
         GameOutcome.WON -> stringResource(R.string.label_outcome_won)
@@ -403,13 +501,49 @@ private fun SavedGameCard(
         GameOutcome.UNKNOWN -> if (needsOutcomePrompt) "Result?" else null
     }
 
+    val normalizedUser = playerUsername.trim()
+    val whiteIsUser = normalizedUser.isNotEmpty() && record.white.trim() == normalizedUser
+    val blackIsUser = normalizedUser.isNotEmpty() && record.black.trim() == normalizedUser
+    val playersAnnotated = remember(record.white, record.black, whiteIsUser, blackIsUser) {
+        buildAnnotatedString {
+            withStyle(SpanStyle(fontWeight = if (whiteIsUser) FontWeight.Bold else FontWeight.Medium)) {
+                append(record.white)
+            }
+            withStyle(SpanStyle(fontWeight = FontWeight.Normal)) {
+                append(" vs ")
+            }
+            withStyle(SpanStyle(fontWeight = if (blackIsUser) FontWeight.Bold else FontWeight.Medium)) {
+                append(record.black)
+            }
+        }
+    }
+
+    val movesText = if (record.moveCount > 0) {
+        stringResource(R.string.label_moves_count, record.moveCount)
+    } else {
+        ""
+    }
+    val secondaryLine = remember(record.openingName, movesText) {
+        buildList {
+            record.openingName?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
+            if (movesText.isNotEmpty()) add(movesText)
+        }.joinToString(" • ")
+    }
+    val compactResult = remember(record.result) {
+        SavedGamesDateGrouper.formatCompactResult(record.result)
+    }
+
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = cardBg,
-        border = BorderStroke(if (outcome != GameOutcome.UNKNOWN) 1.5.dp else 1.dp, cardBorder),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        tonalElevation = 0.dp,
+        border = BorderStroke(
+            width = 0.5.dp,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+        ),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
             .testTag("saved_game_card_${record.id}")
     ) {
@@ -420,82 +554,31 @@ private fun SavedGameCard(
                     if (accentColor != null) {
                         drawRect(
                             color = accentColor,
-                            size = Size(width = 5.dp.toPx(), height = size.height)
+                            size = Size(width = 3.5.dp.toPx(), height = size.height)
                         )
                     }
                 }
-                .padding(start = if (accentColor != null) 16.dp else 14.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(
+                    start = if (accentColor != null) 16.dp else 14.dp,
+                    end = 4.dp,
+                    top = 8.dp,
+                    bottom = 12.dp
+                ),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            // Line 1: Players (primary) + subtle top-right delete action
             Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = accentColor?.copy(alpha = 0.18f) ?: MaterialTheme.colorScheme.surfaceContainerHigh,
-                                border = accentColor?.let { BorderStroke(1.dp, it.copy(alpha = 0.45f)) }
-                            ) {
-                                Text(
-                                    text = record.result,
-                                    fontFamily = JetBrainsMono,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = accentColor ?: MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
-                            if (outcomeLabel != null) {
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = accentColor?.copy(alpha = 0.20f) ?: extras.branchContainer,
-                                    modifier = Modifier.testTag(
-                                        "saved_game_outcome_${record.id}_${outcome.name.lowercase(Locale.US)}"
-                                    )
-                                ) {
-                                    Text(
-                                        text = outcomeLabel,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = accentColor ?: extras.branchAccent,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
-                            Text(
-                                text = "${record.white} vs ${record.black}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-
-                    val meta = buildList {
-                        if (!record.openingName.isNullOrBlank()) add(record.openingName)
-                        if (record.moveCount > 0) add("${record.moveCount} moves")
-                        if (record.date.isNotBlank() && record.date != "????.??.??") add(record.date)
-                    }.joinToString(" · ")
-                    if (meta.isNotBlank()) {
-                        Text(
-                            text = meta,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = playersAnnotated,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
                 IconButton(
                     onClick = onDeleteClick,
                     modifier = Modifier.testTag("delete_game_button_${record.id}")
@@ -504,32 +587,77 @@ private fun SavedGameCard(
                         imageVector = Icons.Outlined.DeleteOutline,
                         contentDescription = "Remove game",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(22.dp)
                     )
                 }
             }
 
-            // Accuracy & cache status chips
+            // Line 2: Opening + move count (left), compact result & tonal outcome pill (right)
             Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(end = 10.dp)
+                    .padding(end = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = secondaryLine,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh
+                    ) {
+                        Text(
+                            text = compactResult,
+                            fontFamily = JetBrainsMono,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+                    if (outcomeLabel != null) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = badgeBg,
+                            modifier = Modifier.testTag(
+                                "saved_game_outcome_${record.id}_${outcome.name.lowercase(Locale.US)}"
+                            )
+                        ) {
+                            Text(
+                                text = outcomeLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = badgeFg,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Line 3: Compact accuracy chips + muted analysis status
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(end = 10.dp, top = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 if (record.whiteAccuracy != null) {
-                    AccuracyPill(
-                        label = "W",
-                        accuracy = record.whiteAccuracy,
-                        isLightSide = true
-                    )
+                    AccuracyChip(label = "W", accuracy = record.whiteAccuracy)
                 }
                 if (record.blackAccuracy != null) {
-                    AccuracyPill(
-                        label = "B",
-                        accuracy = record.blackAccuracy,
-                        isLightSide = false
-                    )
+                    AccuracyChip(label = "B", accuracy = record.blackAccuracy)
                 }
                 Spacer(modifier = Modifier.weight(1f))
                 when {
@@ -537,16 +665,25 @@ private fun SavedGameCard(
                         val pct = ((effectiveDone.toFloat() / effectiveTotal.toFloat()) * 100f)
                             .toInt()
                             .coerceIn(0, 100)
-                        Text(
-                            text = "Analyzing $effectiveDone/$effectiveTotal ($pct%)",
-                            fontFamily = JetBrainsMono,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.testTag("saved_game_progress_text_${record.id}")
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(12.dp),
+                                strokeWidth = 1.5.dp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "Analyzing $effectiveDone/$effectiveTotal ($pct%)",
+                                fontFamily = JetBrainsMono,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("saved_game_progress_text_${record.id}")
+                            )
+                        }
                     }
                     effectiveFullyAnalyzed -> {
                         Row(
@@ -556,30 +693,28 @@ private fun SavedGameCard(
                             Icon(
                                 imageVector = Icons.Outlined.CheckCircle,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
+                                tint = extras.wonAccent,
                                 modifier = Modifier.size(14.dp)
                             )
                             Text(
-                                text = "analysis completed",
+                                text = stringResource(R.string.label_status_analyzed),
                                 style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.primary
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
                     effectiveDone > 0 -> {
                         Text(
-                            text = "$effectiveDone/$effectiveTotal plies",
-                            fontFamily = JetBrainsMono,
+                            text = stringResource(R.string.label_status_partial, effectiveDone, effectiveTotal),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     else -> {
                         Text(
-                            text = "Not analyzed",
+                            text = stringResource(R.string.label_status_not_analyzed),
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
                         )
                     }
                 }
@@ -594,7 +729,7 @@ private fun SavedGameCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(end = 10.dp)
-                        .height(4.dp)
+                        .height(3.dp)
                         .clip(RoundedCornerShape(2.dp))
                         .testTag("saved_game_progress_bar_${record.id}")
                 )
@@ -604,27 +739,20 @@ private fun SavedGameCard(
 }
 
 @Composable
-private fun AccuracyPill(
+private fun AccuracyChip(
     label: String,
-    accuracy: Double,
-    isLightSide: Boolean
+    accuracy: Double
 ) {
     Surface(
         shape = RoundedCornerShape(6.dp),
-        color = if (isLightSide) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.90f)
-        else MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(
-            width = 1.dp,
-            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
-        )
+        color = MaterialTheme.colorScheme.surfaceContainerHigh
     ) {
         Text(
             text = String.format(Locale.US, "%s %.1f%%", label, accuracy),
             fontFamily = JetBrainsMono,
             style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Bold,
-            color = if (isLightSide) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
         )
     }
 }
