@@ -31,6 +31,8 @@ import com.example.chesslab.data.GameOutcome
 import com.example.chesslab.data.GameOutcomeResolver
 import com.example.chesslab.data.SavedGameRecord
 import com.example.chesslab.data.UserSettings
+import com.example.chesslab.data.chesscom.ChessComArchiveMonth
+import com.example.chesslab.data.chesscom.ChessComRemoteGame
 import com.example.chesslab.ui.components.BestMoveArrow
 import com.example.chesslab.ui.components.BestMoveArrowResolver
 import java.util.Locale
@@ -39,6 +41,43 @@ enum class AppDestination {
     HOME,
     GAME_SUMMARY,
     BOARD_REVIEW
+}
+
+enum class HomeTab {
+    CHESS_COM,
+    LIBRARY
+}
+
+data class ChessComTabUiState(
+    val loadedForUsername: String = "",
+    val hasLoadedArchives: Boolean = false,
+    val isLoadingArchives: Boolean = false,
+    val isLoadingMonth: Boolean = false,
+    val loadingMonthKey: String? = null,
+    val archives: List<ChessComArchiveMonth> = emptyList(),
+    val loadedMonthKeys: List<String> = emptyList(),
+    val gamesByMonth: Map<String, List<ChessComRemoteGame>> = emptyMap(),
+    val selectedMonthKey: String? = null,
+    val errorMessage: String? = null,
+    val monthErrorMessage: String? = null
+) {
+    val displayedGames: List<ChessComRemoteGame>
+        get() {
+            val targetKeys = if (selectedMonthKey != null) {
+                listOf(selectedMonthKey)
+            } else {
+                loadedMonthKeys
+            }
+            return targetKeys
+                .flatMap { gamesByMonth[it].orEmpty() }
+                .sortedByDescending { it.endTimeSec }
+        }
+
+    val nextUnloadedArchive: ChessComArchiveMonth?
+        get() = archives.firstOrNull { it.key !in gamesByMonth }
+
+    val hasMoreArchives: Boolean
+        get() = nextUnloadedArchive != null
 }
 
 sealed interface ImportFlowState {
@@ -63,6 +102,8 @@ data class PendingPromotion(
 
 data class ChessLabUiState(
     val currentDestination: AppDestination = AppDestination.HOME,
+    val activeHomeTab: HomeTab = HomeTab.LIBRARY,
+    val chessComState: ChessComTabUiState = ChessComTabUiState(),
     val savedGames: List<SavedGameRecord> = emptyList(),
     val importFlowState: ImportFlowState = ImportFlowState.Idle,
     val games: List<ChessGame> = emptyList(),
@@ -100,6 +141,7 @@ data class ChessLabUiState(
     val moveEvaluationScores: Map<Int, EngineScore> = emptyMap(),
     val fenEvaluationScores: Map<String, EngineScore> = emptyMap(),
     val fenPrincipalVariations: Map<String, List<PrincipalVariation>> = emptyMap(),
+    val fenBestMoves: Map<String, String> = emptyMap(),
     val moveAccuracies: Map<Int, Double> = emptyMap(),
     val variationFeedbacks: Map<String, MoveFeedbackState> = emptyMap(),
     val variationBestMoves: Map<String, String> = emptyMap(),
@@ -216,31 +258,42 @@ data class ChessLabUiState(
         get() {
             if (!settings.showBestMoveArrows) return null
             if (currentStatus !is GameStatus.Active && currentStatus !is GameStatus.Check) return null
-            val lastMoveEntry = lastAppliedMove ?: return null
-            val playedUci = lastMoveEntry.move.uci
-            val positionBefore = if (isExploring && explorationBranch != null && branchOffset > 0) {
-                explorationBranch.positionAtOffset(branchOffset - 1)
-            } else if (!isExploring && currentPly > 0) {
-                game.positionAtPly(currentPly - 1)
+            if (ChessRules.legalMoves(currentPosition).isEmpty()) return null
+
+            val currentNorm = FenCodec.toNormalizedPositionKey(currentPosition)
+            val bestMoveUci: String? = if (isExploring && explorationBranch != null) {
+                val branch = explorationBranch
+                val offset = branchOffset.coerceIn(0, branch.moves.size)
+                val branchPosNorm = FenCodec.toNormalizedPositionKey(branch.positionAtOffset(offset))
+                val childMove = if (branchPosNorm == currentNorm) branch.moves.getOrNull(offset) else null
+                val childBest = if (childMove != null) {
+                    val childVarKey = "${currentNorm}|${childMove.move.uci.lowercase(Locale.US)}"
+                    variationBestMoves[childVarKey]?.takeIf { it.isNotBlank() }
+                } else null
+                childBest
+                    ?: fenBestMoves[currentNorm]?.takeIf { it.isNotBlank() }
+                    ?: fenPrincipalVariations[currentNorm]?.firstOrNull { it.rank == 1 }?.uciMoves?.firstOrNull()?.takeIf { it.isNotBlank() }
             } else {
-                return null
+                val childPly = currentPly + 1
+                val childMove = game.moveAtPly(childPly)
+                val childBeforeNorm = if (childMove != null) {
+                    FenCodec.toNormalizedPositionKey(game.positionAtPly(currentPly))
+                } else null
+                val childBest = if (childMove != null && childBeforeNorm == currentNorm) {
+                    moveBestMoves[childPly]?.takeIf { it.isNotBlank() }
+                } else null
+                childBest
+                    ?: fenBestMoves[currentNorm]?.takeIf { it.isNotBlank() }
+                    ?: fenPrincipalVariations[currentNorm]?.firstOrNull { it.rank == 1 }?.uciMoves?.firstOrNull()?.takeIf { it.isNotBlank() }
             }
-            val beforeNorm = FenCodec.toNormalizedPositionKey(positionBefore)
-            val bestMoveUci = if (isExploring) {
-                val varKey = "$beforeNorm|${playedUci.lowercase(Locale.US)}"
-                variationBestMoves[varKey]
-                    ?: fenPrincipalVariations[beforeNorm]?.firstOrNull { it.rank == 1 }?.uciMoves?.firstOrNull()
-            } else {
-                moveBestMoves[currentPly]
-                    ?: fenPrincipalVariations[beforeNorm]?.firstOrNull { it.rank == 1 }?.uciMoves?.firstOrNull()
-            }
+
+            val plyKey = if (isExploring) "b$branchOffset" else "m$currentPly"
             return BestMoveArrowResolver.resolve(
                 showBestMoveArrows = settings.showBestMoveArrows,
                 currentStatus = currentStatus,
-                playedMoveUci = playedUci,
                 bestMoveUci = bestMoveUci,
-                classification = lastMoveClassification,
-                positionBefore = positionBefore
+                currentPosition = currentPosition,
+                positionKey = "$plyKey|$currentNorm"
             )
         }
 

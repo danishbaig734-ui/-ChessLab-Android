@@ -181,7 +181,17 @@ fun ChessLabScreen(
                 onEditUsernameClick = viewModel::openUsernameDialog,
                 activeAnalysisGameId = state.currentSavedGameId,
                 activeAnalysisProgress = state.analysisProgress,
-                isAnalyzingGame = state.isAnalyzingGame
+                isAnalyzingGame = state.isAnalyzingGame,
+                selectedTab = state.activeHomeTab,
+                onSelectTab = viewModel::selectHomeTab,
+                chessComState = state.chessComState,
+                onSubmitChessComUsername = viewModel::submitChessComUsername,
+                onRefreshChessCom = { viewModel.refreshChessComGames() },
+                onSelectChessComMonth = viewModel::selectChessComMonth,
+                onLoadOlderChessComMonth = viewModel::loadOlderChessComMonth,
+                onRetryChessCom = viewModel::retryChessComError,
+                onOpenChessComGame = viewModel::openChessComGame,
+                onSaveChessComGame = viewModel::saveChessComGameToLibrary
             )
         }
 

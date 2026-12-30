@@ -3,11 +3,11 @@ package com.example.chesslab.ui.components
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
-import com.example.chesslab.chess.analysis.MoveClassification
 import com.example.chesslab.chess.analysis.MoveClassifier
 import com.example.chesslab.chess.model.GameStatus
 import com.example.chesslab.chess.model.Position
 import com.example.chesslab.chess.model.Square
+import com.example.chesslab.chess.rules.ChessRules
 import kotlin.math.abs
 import kotlin.math.hypot
 
@@ -32,7 +32,8 @@ data class BestMoveArrow(
     val to: Square,
     val isKnight: Boolean,
     val bendSquare: Square? = null,
-    val uci: String
+    val uci: String,
+    val positionKey: String? = null
 )
 
 /**
@@ -75,6 +76,8 @@ internal class BestMoveArrowGeometry {
 
     private var cachedFromIndex: Int = -1
     private var cachedToIndex: Int = -1
+    private var cachedUci: String = ""
+    private var cachedPositionKey: String? = null
     private var cachedFlipped: Boolean = false
     private var cachedWidthPx: Float = -1f
     private var cachedHeightPx: Float = -1f
@@ -89,6 +92,8 @@ internal class BestMoveArrowGeometry {
             hasGeometry = false
             cachedFromIndex = -1
             cachedToIndex = -1
+            cachedUci = ""
+            cachedPositionKey = null
             return false
         }
         val fromIdx = arrow.from.index
@@ -96,6 +101,8 @@ internal class BestMoveArrowGeometry {
         if (hasGeometry &&
             cachedFromIndex == fromIdx &&
             cachedToIndex == toIdx &&
+            cachedUci == arrow.uci &&
+            cachedPositionKey == arrow.positionKey &&
             cachedFlipped == flipped &&
             cachedWidthPx == boardWidthPx &&
             cachedHeightPx == boardHeightPx
@@ -105,6 +112,8 @@ internal class BestMoveArrowGeometry {
 
         cachedFromIndex = fromIdx
         cachedToIndex = toIdx
+        cachedUci = arrow.uci
+        cachedPositionKey = arrow.positionKey
         cachedFlipped = flipped
         cachedWidthPx = boardWidthPx
         cachedHeightPx = boardHeightPx
@@ -238,46 +247,48 @@ internal class BestMoveArrowGeometry {
 /**
  * Pure rule & geometry resolver for the best-move arrow overlay.
  *
- * Shows an arrow iff:
+ * Shows the engine's best move for the current side to move whenever:
  * 1. Feature toggle [showBestMoveArrows] is ON.
- * 2. Resulting [currentStatus] is non-terminal ([GameStatus.Active] or [GameStatus.Check]).
- * 3. A non-blank [bestMoveUci] and [playedMoveUci] exist for the current ply.
- * 4. [classification] is present and is NOT `BEST`, `BOOK`, or `FORCED`.
- * 5. Normalized `playedMoveUci != bestMoveUci` (lowercase, castling equivalence, promotion kept).
+ * 2. Current position [currentStatus] is non-terminal ([GameStatus.Active] or [GameStatus.Check])
+ *    and has at least one legal move when [currentPosition] is provided.
+ * 3. A valid [bestMoveUci] exists for [currentPosition] (independent of previous move classification).
  */
 object BestMoveArrowResolver {
 
     fun resolve(
         showBestMoveArrows: Boolean,
         currentStatus: GameStatus,
-        playedMoveUci: String?,
         bestMoveUci: String?,
-        classification: MoveClassification?,
-        positionBefore: Position?
+        currentPosition: Position?,
+        positionKey: String? = null
     ): BestMoveArrow? {
         if (!showBestMoveArrows) return null
         if (currentStatus !is GameStatus.Active && currentStatus !is GameStatus.Check) return null
-        if (classification == null) return null
-        if (classification == MoveClassification.BEST ||
-            classification == MoveClassification.BOOK ||
-            classification == MoveClassification.FORCED
-        ) {
-            return null
-        }
+        if (currentPosition != null && ChessRules.legalMoves(currentPosition).isEmpty()) return null
 
-        val normalizedPlayed = MoveClassifier.normalizeUci(playedMoveUci, positionBefore) ?: return null
-        val normalizedBest = MoveClassifier.normalizeUci(bestMoveUci, positionBefore) ?: return null
-        if (normalizedPlayed == normalizedBest) return null
+        val normalizedBest = MoveClassifier.normalizeUci(bestMoveUci, currentPosition) ?: return null
         if (normalizedBest.length < 4) return null
 
         val from = Square.parse(normalizedBest.substring(0, 2)) ?: return null
         val to = Square.parse(normalizedBest.substring(2, 4)) ?: return null
         if (from == to) return null
 
-        return buildArrow(from = from, to = to, uci = normalizedBest)
+        if (currentPosition != null) {
+            val movingPiece = currentPosition.pieceAt(from) ?: return null
+            if (movingPiece.color != currentPosition.sideToMove) return null
+            val hasMatchingMove = ChessRules.legalMoves(currentPosition).any { it.from == from && it.to == to }
+            if (!hasMatchingMove) return null
+        }
+
+        return buildArrow(from = from, to = to, uci = normalizedBest, positionKey = positionKey)
     }
 
-    fun buildArrow(from: Square, to: Square, uci: String = "${from.algebraic}${to.algebraic}"): BestMoveArrow {
+    fun buildArrow(
+        from: Square,
+        to: Square,
+        uci: String = "${from.algebraic}${to.algebraic}",
+        positionKey: String? = null
+    ): BestMoveArrow {
         val dx = to.file - from.file
         val dy = to.rank - from.rank
         val isKnight = (abs(dx) == 1 && abs(dy) == 2) || (abs(dx) == 2 && abs(dy) == 1)
@@ -297,7 +308,8 @@ object BestMoveArrowResolver {
             to = to,
             isKnight = isKnight,
             bendSquare = bendSquare,
-            uci = uci
+            uci = uci,
+            positionKey = positionKey
         )
     }
 

@@ -122,4 +122,27 @@
     <string name="label_status_not_analyzed">Not analyzed</string>
     <string name="label_status_partial">Partial %1$d/%2$d</string>
     <string name="label_moves_count">%1$d moves</string>
+    <string name="tab_chess_com">Chess.com</string>
+    <string name="tab_library">Library</string>
+    <string name="label_chesscom_subtitle">Public games from Chess.com</string>
+    <string name="label_chesscom_username_prompt_title">Connect your Chess.com username</string>
+    <string name="label_chesscom_username_prompt_body">Enter your Chess.com username to browse your recent public games and open them for review.</string>
+    <string name="label_chesscom_username_hint">Username (e.g. MagnusCarlsen)</string>
+    <string name="action_load_games">Load Games</string>
+    <string name="action_refresh">Refresh</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_change_username">Change</string>
+    <string name="action_load_older_months">Load older months</string>
+    <string name="action_save_to_library">Save to library</string>
+    <string name="action_open_game">Open game</string>
+    <string name="label_in_library">In library</string>
+    <string name="label_tap_to_review">Tap to open</string>
+    <string name="label_loaded_months_all">Loaded (%1$d)</string>
+    <string name="label_chesscom_no_archives">No public games found</string>
+    <string name="label_chesscom_no_archives_body">No monthly game archives were returned for %1$s.</string>
+    <string name="label_chesscom_empty_month">No playable games in this month</string>
+    <string name="label_chesscom_loading_archives">Loading Chess.com archives…</string>
+    <string name="label_chesscom_loading_month">Loading %1$s…</string>
+    <string name="msg_saved_to_library">Saved to library</string>
+    <string name="msg_updated_in_library">Updated in library</string>
 </resources>

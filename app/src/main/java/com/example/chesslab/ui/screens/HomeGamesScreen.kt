@@ -41,10 +41,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -53,6 +55,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,6 +75,9 @@ import com.example.R
 import com.example.chesslab.data.GameOutcome
 import com.example.chesslab.data.GameOutcomeResolver
 import com.example.chesslab.data.SavedGameRecord
+import com.example.chesslab.data.chesscom.ChessComRemoteGame
+import com.example.chesslab.ui.state.ChessComTabUiState
+import com.example.chesslab.ui.state.HomeTab
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.LocalChessLabExtras
 import java.util.Locale
@@ -89,10 +95,29 @@ fun HomeGamesScreen(
     onEditUsernameClick: () -> Unit = {},
     activeAnalysisGameId: String? = null,
     activeAnalysisProgress: Pair<Int, Int>? = null,
-    isAnalyzingGame: Boolean = false
+    isAnalyzingGame: Boolean = false,
+    selectedTab: HomeTab? = null,
+    onSelectTab: ((HomeTab) -> Unit)? = null,
+    chessComState: ChessComTabUiState = ChessComTabUiState(),
+    onSubmitChessComUsername: (String) -> Unit = {},
+    onRefreshChessCom: () -> Unit = {},
+    onSelectChessComMonth: (String?) -> Unit = {},
+    onLoadOlderChessComMonth: () -> Unit = {},
+    onRetryChessCom: () -> Unit = {},
+    onOpenChessComGame: (ChessComRemoteGame) -> Unit = {},
+    onSaveChessComGame: (ChessComRemoteGame) -> Unit = {}
 ) {
     val extras = LocalChessLabExtras.current
     var pendingDelete by remember { mutableStateOf<SavedGameRecord?>(null) }
+    var localTab by rememberSaveable { mutableStateOf(HomeTab.LIBRARY) }
+    val activeTab = selectedTab ?: localTab
+    val handleSelectTab: (HomeTab) -> Unit = { tab ->
+        if (onSelectTab != null) {
+            onSelectTab(tab)
+        } else {
+            localTab = tab
+        }
+    }
 
     val todayLabel = stringResource(R.string.label_date_today)
     val yesterdayLabel = stringResource(R.string.label_date_yesterday)
@@ -202,47 +227,49 @@ fun HomeGamesScreen(
             )
         },
         bottomBar = {
-            Surface(
-                color = MaterialTheme.colorScheme.background,
-                tonalElevation = 0.dp
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    HorizontalDivider(
-                        thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .navigationBarsPadding()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Button(
-                            onClick = onImportGameClick,
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary
-                            ),
-                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
+            if (activeTab == HomeTab.LIBRARY) {
+                Surface(
+                    color = MaterialTheme.colorScheme.background,
+                    tonalElevation = 0.dp
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                        )
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .widthIn(max = 560.dp)
-                                .heightIn(min = 52.dp)
-                                .testTag("home_import_game_button")
+                                .navigationBarsPadding()
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Add,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = stringResource(R.string.action_import_game),
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                            Button(
+                                onClick = onImportGameClick,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                ),
+                                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .widthIn(max = 560.dp)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("home_import_game_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Add,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = stringResource(R.string.action_import_game),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         }
                     }
                 }
@@ -260,91 +287,147 @@ fun HomeGamesScreen(
                     .fillMaxSize()
                     .widthIn(max = 600.dp)
             ) {
-                // Clean header with inline tonal count pill
-                Column(
+                PrimaryTabRow(
+                    selectedTabIndex = if (activeTab == HomeTab.CHESS_COM) 0 else 1,
+                    containerColor = MaterialTheme.colorScheme.background,
+                    contentColor = MaterialTheme.colorScheme.primary,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                        .padding(top = 6.dp, bottom = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                        .testTag("home_tab_row")
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.label_recent_games),
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
-                        if (savedGames.isNotEmpty()) {
-                            Surface(
-                                shape = RoundedCornerShape(999.dp),
-                                color = MaterialTheme.colorScheme.secondaryContainer,
-                                modifier = Modifier.testTag("saved_games_count_pill")
-                            ) {
-                                Text(
-                                    text = "${savedGames.size}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-                    }
-                    Text(
-                        text = stringResource(R.string.label_recent_games_subtitle),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    Tab(
+                        selected = activeTab == HomeTab.CHESS_COM,
+                        onClick = { handleSelectTab(HomeTab.CHESS_COM) },
+                        text = {
+                            Text(
+                                text = stringResource(R.string.tab_chess_com),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                fontWeight = if (activeTab == HomeTab.CHESS_COM) FontWeight.SemiBold else FontWeight.Medium
+                            )
+                        },
+                        modifier = Modifier.testTag("home_tab_chesscom")
+                    )
+                    Tab(
+                        selected = activeTab == HomeTab.LIBRARY,
+                        onClick = { handleSelectTab(HomeTab.LIBRARY) },
+                        text = {
+                            Text(
+                                text = stringResource(R.string.tab_library),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                fontWeight = if (activeTab == HomeTab.LIBRARY) FontWeight.SemiBold else FontWeight.Medium
+                            )
+                        },
+                        modifier = Modifier.testTag("home_tab_library")
                     )
                 }
 
-                if (savedGames.isEmpty()) {
-                    EmptySavedGamesState(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                    )
-                } else {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                            .testTag("saved_games_list"),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        dateGroups.forEach { group ->
-                            stickyHeader(key = "header_${group.key}") {
-                                DateSectionHeader(
-                                    title = group.label,
-                                    count = group.games.size,
-                                    headerKey = group.key
+                when (activeTab) {
+                    HomeTab.CHESS_COM -> {
+                        ChessComGamesTab(
+                            playerUsername = playerUsername,
+                            chessComState = chessComState,
+                            savedGames = savedGames,
+                            onSubmitUsername = onSubmitChessComUsername,
+                            onEditUsernameClick = onEditUsernameClick,
+                            onRefresh = onRefreshChessCom,
+                            onSelectMonth = onSelectChessComMonth,
+                            onLoadOlderMonth = onLoadOlderChessComMonth,
+                            onRetry = onRetryChessCom,
+                            onOpenGame = onOpenChessComGame,
+                            onSaveToLibrary = onSaveChessComGame,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                        )
+                    }
+
+                    HomeTab.LIBRARY -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp)
+                                    .padding(top = 8.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.label_recent_games),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onBackground
                                 )
+                                if (savedGames.isNotEmpty()) {
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = MaterialTheme.colorScheme.secondaryContainer,
+                                        modifier = Modifier.testTag("saved_games_count_pill")
+                                    ) {
+                                        Text(
+                                            text = "${savedGames.size}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
                             }
-                            items(group.games, key = { it.id }) { record ->
-                                val isActiveAnalyzing = isAnalyzingGame && activeAnalysisGameId == record.id
-                                val outcome = remember(record, savedGames, playerUsername) {
-                                    GameOutcomeResolver.resolveOutcome(record, savedGames, playerUsername)
-                                }
-                                val isStalemate = remember(record) {
-                                    GameOutcomeResolver.isStalemateRecord(record)
-                                }
-                                val needsPrompt = remember(record, savedGames) {
-                                    GameOutcomeResolver.needsManualOutcomePrompt(record, savedGames)
-                                }
-                                SavedGameCard(
-                                    record = record,
-                                    playerUsername = playerUsername,
-                                    outcome = outcome,
-                                    isStalemate = isStalemate,
-                                    needsOutcomePrompt = needsPrompt,
-                                    isAnalyzing = isActiveAnalyzing,
-                                    liveProgress = if (isActiveAnalyzing) activeAnalysisProgress else null,
-                                    onClick = { onOpenSavedGame(record) },
-                                    onDeleteClick = { pendingDelete = record }
+
+                            if (savedGames.isEmpty()) {
+                                EmptySavedGamesState(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .weight(1f)
                                 )
+                            } else {
+                                LazyColumn(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .weight(1f)
+                                        .testTag("saved_games_list"),
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    dateGroups.forEach { group ->
+                                        stickyHeader(key = "header_${group.key}") {
+                                            DateSectionHeader(
+                                                title = group.label,
+                                                count = group.games.size,
+                                                headerKey = group.key
+                                            )
+                                        }
+                                        items(group.games, key = { it.id }) { record ->
+                                            val isActiveAnalyzing = isAnalyzingGame && activeAnalysisGameId == record.id
+                                            val outcome = remember(record, savedGames, playerUsername) {
+                                                GameOutcomeResolver.resolveOutcome(record, savedGames, playerUsername)
+                                            }
+                                            val isStalemate = remember(record) {
+                                                GameOutcomeResolver.isStalemateRecord(record)
+                                            }
+                                            val needsPrompt = remember(record, savedGames) {
+                                                GameOutcomeResolver.needsManualOutcomePrompt(record, savedGames)
+                                            }
+                                            SavedGameCard(
+                                                record = record,
+                                                playerUsername = playerUsername,
+                                                outcome = outcome,
+                                                isStalemate = isStalemate,
+                                                needsOutcomePrompt = needsPrompt,
+                                                isAnalyzing = isActiveAnalyzing,
+                                                liveProgress = if (isActiveAnalyzing) activeAnalysisProgress else null,
+                                                onClick = { onOpenSavedGame(record) },
+                                                onDeleteClick = { pendingDelete = record }
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

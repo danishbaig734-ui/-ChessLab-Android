@@ -35,7 +35,8 @@ internal object SavedGamesDateGrouper {
         timeZone: TimeZone = TimeZone.getDefault()
     ): CalendarDay? {
         parseDateString(record.date, timeZone)?.let { return it }
-        val fallbackMs = if (record.savedAtMs > 0L) record.savedAtMs else record.lastReviewedAtMs
+        val fallbackMs = record.datePlayedMs?.takeIf { it > 0L }
+            ?: if (record.savedAtMs > 0L) record.savedAtMs else record.lastReviewedAtMs
         if (fallbackMs > 0L) {
             return epochMillisToCalendarDay(fallbackMs, timeZone)
         }

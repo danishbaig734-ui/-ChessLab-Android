@@ -48,6 +48,10 @@ import com.example.chesslab.data.IntentPgnResult
 import com.example.chesslab.data.SavedGameRecord
 import com.example.chesslab.data.SavedGamesStore
 import com.example.chesslab.data.SavedSession
+import com.example.chesslab.data.chesscom.ChessComApiClient
+import com.example.chesslab.data.chesscom.ChessComArchiveMonth
+import com.example.chesslab.data.chesscom.ChessComRemoteGame
+import com.example.chesslab.data.chesscom.ChessComResult
 import com.example.chesslab.notifications.AnalysisNotificationHelper
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -61,7 +65,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.atomic.AtomicInteger
 
 class ChessLabViewModel @JvmOverloads constructor(
@@ -85,6 +92,7 @@ class ChessLabViewModel @JvmOverloads constructor(
     internal var autoAnalyzeVariations: Boolean = true
 
     internal var savedGamesStore: SavedGamesStore = SavedGamesStore.getInstance(application.applicationContext)
+    internal var chessComApiClient: ChessComApiClient = ChessComApiClient()
     private val _uiState = MutableStateFlow(ChessLabUiState())
     val uiState: StateFlow<ChessLabUiState> = _uiState.asStateFlow()
 
@@ -96,6 +104,7 @@ class ChessLabViewModel @JvmOverloads constructor(
     private var configApplyJob: Job? = null
     private var stockfishStateJob: Job? = null
     private var cacheStatsJob: Job? = null
+    private var chessComLoadJob: Job? = null
     private var variationRequestToken: Long = 0L
     @Volatile
     private var variationActiveInEngine: Boolean = false
@@ -173,6 +182,7 @@ class ChessLabViewModel @JvmOverloads constructor(
         analysisJob?.cancel()
         variationAnalysisJob?.cancel()
         configApplyJob?.cancel()
+        chessComLoadJob?.cancel()
         stockfishManager.uciEngine.stop()
         val manager = stockfishManager
         kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
@@ -341,6 +351,7 @@ class ChessLabViewModel @JvmOverloads constructor(
                 is IntentPgnResult.Success -> {
                     _uiState.update {
                         it.copy(
+                            activeHomeTab = HomeTab.LIBRARY,
                             importDraftText = result.pgn,
                             importFlowState = ImportFlowState.InputPgn,
                             showImportSheet = false,
@@ -448,6 +459,8 @@ class ChessLabViewModel @JvmOverloads constructor(
                     moveBestMoves = emptyMap(),
                     moveEvaluationScores = emptyMap(),
                     fenEvaluationScores = emptyMap(),
+                    fenPrincipalVariations = emptyMap(),
+                    fenBestMoves = emptyMap(),
                     moveAccuracies = emptyMap(),
                     variationFeedbacks = emptyMap(),
                     variationBestMoves = emptyMap(),
@@ -479,6 +492,417 @@ class ChessLabViewModel @JvmOverloads constructor(
                 showEngineError = false
             )
         }
+    }
+
+    fun selectHomeTab(tab: HomeTab) {
+        _uiState.update { it.copy(activeHomeTab = tab) }
+        if (tab == HomeTab.CHESS_COM) {
+            loadChessComInitialIfNeeded()
+        }
+    }
+
+    fun submitChessComUsername(rawUsername: String) {
+        val clean = rawUsername.trim()
+        if (clean.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    chessComState = it.chessComState.copy(
+                        errorMessage = "Please enter a Chess.com username."
+                    )
+                )
+            }
+            return
+        }
+        savePlayerUsername(clean)
+        refreshChessComGames(usernameOverride = clean)
+    }
+
+    fun refreshChessComGames(usernameOverride: String? = null) {
+        val rawUsername = usernameOverride ?: _uiState.value.settings.playerUsername
+        val normalized = ChessComApiClient.normalizeUsername(rawUsername)
+        chessComLoadJob?.cancel()
+        if (normalized.isEmpty()) {
+            _uiState.update { it.copy(chessComState = ChessComTabUiState()) }
+            return
+        }
+        chessComLoadJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    chessComState = ChessComTabUiState(
+                        loadedForUsername = normalized,
+                        isLoadingArchives = true
+                    )
+                )
+            }
+            when (val archivesResult = chessComApiClient.fetchArchives(normalized)) {
+                is ChessComResult.Error -> {
+                    _uiState.update {
+                        it.copy(
+                            chessComState = it.chessComState.copy(
+                                isLoadingArchives = false,
+                                hasLoadedArchives = false,
+                                errorMessage = archivesResult.message
+                            )
+                        )
+                    }
+                }
+
+                is ChessComResult.Success -> {
+                    val archives = archivesResult.data
+                    if (archives.isEmpty()) {
+                        _uiState.update {
+                            it.copy(
+                                chessComState = it.chessComState.copy(
+                                    isLoadingArchives = false,
+                                    hasLoadedArchives = true,
+                                    archives = emptyList(),
+                                    loadedMonthKeys = emptyList(),
+                                    gamesByMonth = emptyMap(),
+                                    selectedMonthKey = null,
+                                    errorMessage = null,
+                                    monthErrorMessage = null
+                                )
+                            )
+                        }
+                        return@launch
+                    }
+                    val latest = archives.first()
+                    _uiState.update {
+                        it.copy(
+                            chessComState = it.chessComState.copy(
+                                isLoadingArchives = false,
+                                hasLoadedArchives = true,
+                                archives = archives,
+                                isLoadingMonth = true,
+                                loadingMonthKey = latest.key,
+                                errorMessage = null,
+                                monthErrorMessage = null
+                            )
+                        )
+                    }
+                    fetchAndStoreChessComMonth(normalized, latest, selectSpecificMonth = false)
+                }
+            }
+        }
+    }
+
+    fun selectChessComMonth(monthKey: String?) {
+        val current = _uiState.value.chessComState
+        if (monthKey == null) {
+            _uiState.update {
+                it.copy(
+                    chessComState = it.chessComState.copy(
+                        selectedMonthKey = null,
+                        monthErrorMessage = null
+                    )
+                )
+            }
+            return
+        }
+        val archive = current.archives.firstOrNull { it.key == monthKey } ?: return
+        if (monthKey in current.gamesByMonth) {
+            _uiState.update {
+                it.copy(
+                    chessComState = it.chessComState.copy(
+                        selectedMonthKey = monthKey,
+                        monthErrorMessage = null
+                    )
+                )
+            }
+            return
+        }
+        val normalized = current.loadedForUsername.ifBlank {
+            ChessComApiClient.normalizeUsername(_uiState.value.settings.playerUsername)
+        }
+        if (normalized.isEmpty()) return
+
+        chessComLoadJob?.cancel()
+        chessComLoadJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    chessComState = it.chessComState.copy(
+                        selectedMonthKey = monthKey,
+                        isLoadingMonth = true,
+                        loadingMonthKey = monthKey,
+                        monthErrorMessage = null
+                    )
+                )
+            }
+            fetchAndStoreChessComMonth(normalized, archive, selectSpecificMonth = true)
+        }
+    }
+
+    fun loadOlderChessComMonth() {
+        val current = _uiState.value.chessComState
+        if (current.isLoadingArchives || current.isLoadingMonth) return
+        val nextArchive = current.nextUnloadedArchive ?: return
+        val normalized = current.loadedForUsername.ifBlank {
+            ChessComApiClient.normalizeUsername(_uiState.value.settings.playerUsername)
+        }
+        if (normalized.isEmpty()) return
+
+        chessComLoadJob?.cancel()
+        chessComLoadJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    chessComState = it.chessComState.copy(
+                        selectedMonthKey = null,
+                        isLoadingMonth = true,
+                        loadingMonthKey = nextArchive.key,
+                        monthErrorMessage = null
+                    )
+                )
+            }
+            fetchAndStoreChessComMonth(normalized, nextArchive, selectSpecificMonth = false)
+        }
+    }
+
+    fun retryChessComError() {
+        val current = _uiState.value.chessComState
+        if (!current.hasLoadedArchives || current.errorMessage != null) {
+            refreshChessComGames()
+            return
+        }
+        val targetArchive = current.selectedMonthKey?.let { key ->
+            current.archives.firstOrNull { it.key == key }
+        } ?: current.nextUnloadedArchive
+            ?: current.archives.firstOrNull()
+        if (targetArchive == null) {
+            refreshChessComGames()
+            return
+        }
+        val normalized = current.loadedForUsername.ifBlank {
+            ChessComApiClient.normalizeUsername(_uiState.value.settings.playerUsername)
+        }
+        if (normalized.isEmpty()) return
+
+        chessComLoadJob?.cancel()
+        chessComLoadJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    chessComState = it.chessComState.copy(
+                        isLoadingMonth = true,
+                        loadingMonthKey = targetArchive.key,
+                        monthErrorMessage = null
+                    )
+                )
+            }
+            fetchAndStoreChessComMonth(
+                normalizedUsername = normalized,
+                archive = targetArchive,
+                selectSpecificMonth = current.selectedMonthKey != null
+            )
+        }
+    }
+
+    fun saveChessComGameToLibrary(remoteGame: ChessComRemoteGame) {
+        viewModelScope.launch {
+            val parseResult = withContext(parseDispatcher) {
+                PgnParser.parse(remoteGame.pgn)
+            }
+            if (parseResult !is PgnImportResult.Success || parseResult.games.isEmpty()) {
+                showMessage("Could not parse PGN for this game.")
+                return@launch
+            }
+            val parsedGame = parseResult.games.first()
+            val alreadyInLibrary = SavedGamesStore.findMatchingRecord(
+                savedGames = _uiState.value.savedGames,
+                chessComUrl = remoteGame.url,
+                rawPgn = remoteGame.pgn,
+                selectedGameIndex = 0
+            ) != null
+            val record = buildSavedGameRecordFromChessCom(remoteGame, parsedGame)
+            val updated = withContext(analysisDispatcher) {
+                runCatching { savedGamesStore.upsert(record) }.getOrNull()
+            }
+            if (updated != null) {
+                val appContext = getApplication<Application>().applicationContext
+                val msg = if (alreadyInLibrary) {
+                    appContext.getString(R.string.msg_updated_in_library)
+                } else {
+                    appContext.getString(R.string.msg_saved_to_library)
+                }
+                _uiState.update { it.copy(savedGames = updated, snackbarMessage = msg) }
+            }
+        }
+    }
+
+    fun openChessComGame(remoteGame: ChessComRemoteGame) {
+        viewModelScope.launch {
+            val parseResult = withContext(parseDispatcher) {
+                PgnParser.parse(remoteGame.pgn)
+            }
+            if (parseResult !is PgnImportResult.Success || parseResult.games.isEmpty()) {
+                showMessage("Could not open this game.")
+                return@launch
+            }
+            val parsedGame = parseResult.games.first()
+            val record = buildSavedGameRecordFromChessCom(remoteGame, parsedGame)
+            val updatedList = withContext(analysisDispatcher) {
+                runCatching { savedGamesStore.upsert(record) }.getOrNull()
+            }
+            val resolvedRecord = updatedList?.let { list ->
+                SavedGamesStore.findMatchingRecord(
+                    savedGames = list,
+                    chessComUrl = remoteGame.url,
+                    rawPgn = remoteGame.pgn,
+                    selectedGameIndex = 0
+                )
+            } ?: record
+
+            sessionLoaded = true
+            restoreJob?.cancel()
+            restoreJob = null
+            ChessRules.clearCaches()
+            fullSourcePgn = remoteGame.pgn
+            seenTerminalKeys.clear()
+            analysisJob?.cancel()
+            cancelPendingVariationAnalysis()
+
+            _uiState.update {
+                it.copy(
+                    savedGames = updatedList ?: it.savedGames,
+                    moveClassifications = emptyMap(),
+                    moveBestMoves = emptyMap(),
+                    moveEvaluationScores = emptyMap(),
+                    fenEvaluationScores = emptyMap(),
+                    fenPrincipalVariations = emptyMap(),
+                    fenBestMoves = emptyMap(),
+                    moveAccuracies = emptyMap(),
+                    variationFeedbacks = emptyMap(),
+                    variationBestMoves = emptyMap(),
+                    lastMoveClassification = null,
+                    lastEvaluationScore = null,
+                    currentMoveFeedback = MoveFeedbackState.Unanalyzed,
+                    isAnalyzingGame = false,
+                    analysisProgress = null,
+                    mainlineAnalysisState = MainlineAnalysisState.Idle,
+                    analyzedDepth = null,
+                    lastAnalysisFailed = false,
+                    currentDestination = AppDestination.GAME_SUMMARY
+                )
+            }
+            applyLoadedGameState(
+                games = parseResult.games,
+                selectedIndex = 0,
+                targetPly = 0,
+                branch = null,
+                isExploring = false,
+                branchOffset = 0,
+                warnings = parsedGame.warnings,
+                suppressTerminalAutoShow = true,
+                savedGameIdOverride = resolvedRecord.id
+            )
+            persistSession()
+            // Hydrate existing cache hits only; never auto-start Stockfish when opening from Chess.com.
+            startMainlineHydrationAndAnalysis(
+                autoStartEngine = false,
+                showEngineError = false
+            )
+        }
+    }
+
+    private fun loadChessComInitialIfNeeded() {
+        val rawUsername = _uiState.value.settings.playerUsername
+        val normalized = ChessComApiClient.normalizeUsername(rawUsername)
+        if (normalized.isEmpty()) return
+        val current = _uiState.value.chessComState
+        if (current.loadedForUsername == normalized &&
+            (current.isLoadingArchives || current.isLoadingMonth ||
+                (current.hasLoadedArchives && current.errorMessage == null))
+        ) {
+            return
+        }
+        refreshChessComGames(usernameOverride = rawUsername)
+    }
+
+    private suspend fun fetchAndStoreChessComMonth(
+        normalizedUsername: String,
+        archive: ChessComArchiveMonth,
+        selectSpecificMonth: Boolean
+    ) {
+        when (val monthResult = chessComApiClient.fetchMonthGames(normalizedUsername, archive.year, archive.month)) {
+            is ChessComResult.Error -> {
+                _uiState.update {
+                    it.copy(
+                        chessComState = it.chessComState.copy(
+                            isLoadingMonth = false,
+                            loadingMonthKey = null,
+                            monthErrorMessage = monthResult.message
+                        )
+                    )
+                }
+            }
+
+            is ChessComResult.Success -> {
+                _uiState.update { state ->
+                    val prev = state.chessComState
+                    val updatedMap = prev.gamesByMonth + (archive.key to monthResult.data)
+                    val updatedKeys = (prev.loadedMonthKeys + archive.key).distinct()
+                        .sortedDescending()
+                    state.copy(
+                        chessComState = prev.copy(
+                            isLoadingMonth = false,
+                            loadingMonthKey = null,
+                            loadedMonthKeys = updatedKeys,
+                            gamesByMonth = updatedMap,
+                            selectedMonthKey = if (selectSpecificMonth) archive.key else prev.selectedMonthKey,
+                            monthErrorMessage = null
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private fun buildSavedGameRecordFromChessCom(
+        remoteGame: ChessComRemoteGame,
+        parsedGame: ChessGame
+    ): SavedGameRecord {
+        val existing = SavedGamesStore.findMatchingRecord(
+            savedGames = _uiState.value.savedGames,
+            chessComUrl = remoteGame.url,
+            rawPgn = remoteGame.pgn,
+            selectedGameIndex = 0
+        )
+        val recordId = existing?.id
+            ?: remoteGame.pgnHashId.ifBlank { SavedGamesStore.computeId(remoteGame.pgn, 0) }
+        val finalStatus = parsedGame.moves.lastOrNull()?.statusAfter
+            ?: ChessRules.evaluateStatus(parsedGame.initialPosition)
+        val opening = computeMainlineOpening(parsedGame)
+        val formattedDate = parsedGame.headers.date?.takeIf { it.isNotBlank() && !it.contains('?') }
+            ?: if (remoteGame.datePlayedMs > 0L) {
+                SimpleDateFormat("yyyy.MM.dd", Locale.US).apply {
+                    timeZone = TimeZone.getDefault()
+                }.format(Date(remoteGame.datePlayedMs))
+            } else ""
+
+        return SavedGameRecord(
+            id = recordId,
+            rawPgn = remoteGame.pgn,
+            selectedGameIndex = 0,
+            white = parsedGame.headers.white.ifBlank { remoteGame.whiteUsername },
+            black = parsedGame.headers.black.ifBlank { remoteGame.blackUsername },
+            result = parsedGame.resultToken.ifBlank { remoteGame.resultToken },
+            date = formattedDate,
+            event = parsedGame.headers.event ?: "Live Chess",
+            openingName = opening?.name ?: existing?.openingName,
+            moveCount = (parsedGame.moves.size + 1) / 2,
+            totalPlies = parsedGame.moves.size,
+            analyzedPlies = existing?.analyzedPlies ?: 0,
+            whiteAccuracy = existing?.whiteAccuracy,
+            blackAccuracy = existing?.blackAccuracy,
+            whiteAcpl = existing?.whiteAcpl,
+            blackAcpl = existing?.blackAcpl,
+            savedAtMs = existing?.savedAtMs ?: 0L,
+            lastReviewedAtMs = System.currentTimeMillis(),
+            boardOutcome = GameOutcomeResolver.encodeBoardOutcome(finalStatus),
+            manualOutcome = existing?.manualOutcome,
+            source = SavedGameRecord.SOURCE_CHESSCOM,
+            chessComUrl = remoteGame.url.takeIf { it.isNotBlank() } ?: existing?.chessComUrl,
+            playerColor = remoteGame.playerColor ?: existing?.playerColor,
+            datePlayedMs = remoteGame.datePlayedMs.takeIf { it > 0L } ?: existing?.datePlayedMs
+        )
     }
 
     fun startImportAndAnalyze(rawText: String) {
@@ -518,6 +942,8 @@ class ChessLabViewModel @JvmOverloads constructor(
                             moveBestMoves = emptyMap(),
                             moveEvaluationScores = emptyMap(),
                             fenEvaluationScores = emptyMap(),
+                            fenPrincipalVariations = emptyMap(),
+                            fenBestMoves = emptyMap(),
                             moveAccuracies = emptyMap(),
                             variationFeedbacks = emptyMap(),
                             variationBestMoves = emptyMap(),
@@ -656,6 +1082,8 @@ class ChessLabViewModel @JvmOverloads constructor(
                             moveBestMoves = emptyMap(),
                             moveEvaluationScores = emptyMap(),
                             fenEvaluationScores = emptyMap(),
+                            fenPrincipalVariations = emptyMap(),
+                            fenBestMoves = emptyMap(),
                             moveAccuracies = emptyMap(),
                             variationFeedbacks = emptyMap(),
                             variationBestMoves = emptyMap(),
@@ -771,6 +1199,8 @@ class ChessLabViewModel @JvmOverloads constructor(
                 moveBestMoves = emptyMap(),
                 moveEvaluationScores = emptyMap(),
                 fenEvaluationScores = emptyMap(),
+                fenPrincipalVariations = emptyMap(),
+                fenBestMoves = emptyMap(),
                 moveAccuracies = emptyMap(),
                 variationFeedbacks = emptyMap(),
                 variationBestMoves = emptyMap(),
@@ -1407,6 +1837,8 @@ class ChessLabViewModel @JvmOverloads constructor(
 
     fun savePlayerUsername(username: String) {
         val clean = username.trim()
+        val prevNormalized = _uiState.value.chessComState.loadedForUsername
+        val nextNormalized = ChessComApiClient.normalizeUsername(clean)
         _uiState.update { it.copy(showUsernameDialog = false) }
         updateSetting {
             it.copy(
@@ -1417,6 +1849,13 @@ class ChessLabViewModel @JvmOverloads constructor(
         val state = _uiState.value
         if (state.hasImportedGame) {
             applyAutoOrientationForGame(state.game, usernameOverride = clean)
+        }
+        if (nextNormalized != prevNormalized) {
+            chessComLoadJob?.cancel()
+            _uiState.update { it.copy(chessComState = ChessComTabUiState()) }
+            if (nextNormalized.isNotEmpty() && state.activeHomeTab == HomeTab.CHESS_COM) {
+                refreshChessComGames(usernameOverride = clean)
+            }
         }
     }
 
@@ -1465,7 +1904,11 @@ class ChessLabViewModel @JvmOverloads constructor(
             white = game.headers.white,
             black = game.headers.black,
             username = username
-        ) ?: return
+        ) ?: when (_uiState.value.activeSavedGameRecord?.playerColor) {
+            "WHITE" -> PieceColor.WHITE
+            "BLACK" -> PieceColor.BLACK
+            else -> null
+        } ?: return
         val shouldFlip = userSide == PieceColor.BLACK
         val targetPerspective = if (userSide == PieceColor.BLACK) {
             UserPerspective.BLACK
@@ -1671,6 +2114,15 @@ class ChessLabViewModel @JvmOverloads constructor(
                         if (res.principalVariationsAfter.isNotEmpty()) {
                             updatedFenPvs = updatedFenPvs + (afterNorm to res.principalVariationsAfter)
                         }
+                        val resolvedBestAfter = res.bestMoveAfterUci
+                            ?: res.principalVariationsAfter.firstOrNull { it.rank == 1 }?.uciMoves?.firstOrNull()
+                        var updatedFenBestMoves = current.fenBestMoves
+                        if (!resolvedBestBefore.isNullOrBlank()) {
+                            updatedFenBestMoves = updatedFenBestMoves + (beforeNorm to resolvedBestBefore)
+                        }
+                        if (!resolvedBestAfter.isNullOrBlank()) {
+                            updatedFenBestMoves = updatedFenBestMoves + (afterNorm to resolvedBestAfter)
+                        }
                         val updatedAccMap = if (isMainlineMove && res.accuracy != null) {
                             current.moveAccuracies + (movePly to res.accuracy)
                         } else {
@@ -1695,6 +2147,7 @@ class ChessLabViewModel @JvmOverloads constructor(
                             moveEvaluationScores = updatedEvalMap,
                             fenEvaluationScores = updatedFenMap,
                             fenPrincipalVariations = updatedFenPvs,
+                            fenBestMoves = updatedFenBestMoves,
                             moveAccuracies = updatedAccMap,
                             variationFeedbacks = updatedVarFeedbacks,
                             variationBestMoves = updatedVarBestMoves,
@@ -1796,6 +2249,7 @@ class ChessLabViewModel @JvmOverloads constructor(
                     moveEvaluationScores = emptyMap(),
                     fenEvaluationScores = emptyMap(),
                     fenPrincipalVariations = emptyMap(),
+                    fenBestMoves = emptyMap(),
                     moveAccuracies = emptyMap(),
                     variationFeedbacks = emptyMap(),
                     variationBestMoves = emptyMap(),
@@ -1852,6 +2306,7 @@ class ChessLabViewModel @JvmOverloads constructor(
             val hydratedMoveScores = LinkedHashMap<Int, EngineScore>()
             val hydratedFenScores = LinkedHashMap<String, EngineScore>()
             val hydratedFenPvs = LinkedHashMap<String, List<com.example.chesslab.chess.analysis.PrincipalVariation>>()
+            val hydratedFenBestMoves = LinkedHashMap<String, String>()
             val hydratedAccMap = LinkedHashMap<Int, Double>()
             val exactCachePlies = HashSet<Int>()
             val hydratedDepths = mutableListOf<Int>()
@@ -1864,6 +2319,11 @@ class ChessLabViewModel @JvmOverloads constructor(
                 hydratedFenScores[initNorm] = cached0.scoreWhitePov
                 if (cached0.principalVariations.isNotEmpty()) {
                     hydratedFenPvs[initNorm] = cached0.principalVariations
+                }
+                val best0 = cached0.principalVariations.firstOrNull { it.rank == 1 }?.uciMoves?.firstOrNull()
+                    ?: cached0.bestMoveUci
+                if (!best0.isNullOrBlank()) {
+                    hydratedFenBestMoves[initNorm] = best0
                 }
             }
 
@@ -1888,6 +2348,11 @@ class ChessLabViewModel @JvmOverloads constructor(
                     hydratedFenScores[afterNorm] = displayPosEval.scoreWhitePov
                     if (displayPosEval.principalVariations.isNotEmpty()) {
                         hydratedFenPvs[afterNorm] = displayPosEval.principalVariations
+                    }
+                    val bestAfter = displayPosEval.principalVariations.firstOrNull { it.rank == 1 }?.uciMoves?.firstOrNull()
+                        ?: displayPosEval.bestMoveUci
+                    if (!bestAfter.isNullOrBlank()) {
+                        hydratedFenBestMoves[afterNorm] = bestAfter
                     }
                 } else if (isTerminalAfter) {
                     val terminalScore = if (ChessRules.isInCheck(afterPos, afterPos.sideToMove)) {
@@ -1919,6 +2384,10 @@ class ChessLabViewModel @JvmOverloads constructor(
                         ?: displayClass.bestMoveBeforeUci
                     if (!bestBefore.isNullOrBlank()) {
                         hydratedBestMoves[ply] = bestBefore
+                        val beforeNorm = FenCodec.toNormalizedPositionKey(posBefore)
+                        if (!hydratedFenBestMoves.containsKey(beforeNorm)) {
+                            hydratedFenBestMoves[beforeNorm] = bestBefore
+                        }
                     }
                     if (ply == 1 && !hydratedMoveScores.containsKey(0) && displayClass.whiteCpBefore != null) {
                         val beforeScore = MoveClassifier.fromWhiteCentipawns(displayClass.whiteCpBefore)
@@ -1945,6 +2414,7 @@ class ChessLabViewModel @JvmOverloads constructor(
                     val mergedMoveEval = current.moveEvaluationScores + hydratedMoveScores
                     val mergedFenEval = current.fenEvaluationScores + hydratedFenScores
                     val mergedFenPvs = current.fenPrincipalVariations + hydratedFenPvs
+                    val mergedFenBestMoves = current.fenBestMoves + hydratedFenBestMoves
                     val mergedAcc = current.moveAccuracies + hydratedAccMap
                     val nextDepth = hydratedMinDepth ?: current.analyzedDepth
 
@@ -1955,6 +2425,7 @@ class ChessLabViewModel @JvmOverloads constructor(
                             moveEvaluationScores = mergedMoveEval,
                             fenEvaluationScores = mergedFenEval,
                             fenPrincipalVariations = mergedFenPvs,
+                            fenBestMoves = mergedFenBestMoves,
                             moveAccuracies = mergedAcc,
                             analyzedDepth = nextDepth
                         )
@@ -1975,6 +2446,7 @@ class ChessLabViewModel @JvmOverloads constructor(
                             moveEvaluationScores = mergedMoveEval,
                             fenEvaluationScores = mergedFenEval,
                             fenPrincipalVariations = mergedFenPvs,
+                            fenBestMoves = mergedFenBestMoves,
                             moveAccuracies = mergedAcc,
                             lastMoveClassification = activeClass,
                             lastEvaluationScore = activeEval,
@@ -2155,6 +2627,15 @@ class ChessLabViewModel @JvmOverloads constructor(
                                     if (res.principalVariationsAfter.isNotEmpty()) {
                                         nextFenPvs = nextFenPvs + (afterNorm to res.principalVariationsAfter)
                                     }
+                                    val bestAfter = res.bestMoveAfterUci
+                                        ?: res.principalVariationsAfter.firstOrNull { it.rank == 1 }?.uciMoves?.firstOrNull()
+                                    var nextFenBestMoves = current.fenBestMoves
+                                    if (!bestBefore.isNullOrBlank()) {
+                                        nextFenBestMoves = nextFenBestMoves + (beforeNorm to bestBefore)
+                                    }
+                                    if (!bestAfter.isNullOrBlank()) {
+                                        nextFenBestMoves = nextFenBestMoves + (afterNorm to bestAfter)
+                                    }
                                     val nextAcc = if (res.accuracy != null) {
                                         current.moveAccuracies + (ply to res.accuracy)
                                     } else {
@@ -2179,6 +2660,7 @@ class ChessLabViewModel @JvmOverloads constructor(
                                         moveEvaluationScores = nextEval,
                                         fenEvaluationScores = nextFenMap,
                                         fenPrincipalVariations = nextFenPvs,
+                                        fenBestMoves = nextFenBestMoves,
                                         moveAccuracies = nextAcc,
                                         lastMoveClassification = if (isViewingPly) res.classification else current.lastMoveClassification,
                                         lastEvaluationScore = when {
@@ -2391,6 +2873,10 @@ class ChessLabViewModel @JvmOverloads constructor(
                 val cachedBestBefore = cachedBefore?.principalVariations?.firstOrNull { it.rank == 1 }?.uciMoves?.firstOrNull()
                     ?: cachedBefore?.bestMoveUci
                     ?: cachedClass.bestMoveBeforeUci
+                val cachedBestAfter = if (isTerminalAfter) null else {
+                    cachedAfter?.principalVariations?.firstOrNull { it.rank == 1 }?.uciMoves?.firstOrNull()
+                        ?: cachedAfter?.bestMoveUci
+                }
                 val scoreAfter = if (isTerminalAfter) {
                     if (ChessRules.isInCheck(posAfter, posAfter.sideToMove)) EngineScore.MateIn(0)
                     else EngineScore.Centipawns(0)
@@ -2413,7 +2899,8 @@ class ChessLabViewModel @JvmOverloads constructor(
                     scoreAfter = scoreAfter,
                     pvsBefore = cachedBefore?.principalVariations ?: emptyList(),
                     pvsAfter = cachedAfter?.principalVariations ?: emptyList(),
-                    bestMoveBeforeUci = cachedBestBefore
+                    bestMoveBeforeUci = cachedBestBefore,
+                    bestMoveAfterUci = cachedBestAfter
                 )
                 return@launch
             }
@@ -2481,7 +2968,9 @@ class ChessLabViewModel @JvmOverloads constructor(
                             pvsBefore = res.principalVariationsBefore,
                             pvsAfter = res.principalVariationsAfter,
                             bestMoveBeforeUci = res.bestMoveBeforeUci
-                                ?: res.principalVariationsBefore.firstOrNull { it.rank == 1 }?.uciMoves?.firstOrNull()
+                                ?: res.principalVariationsBefore.firstOrNull { it.rank == 1 }?.uciMoves?.firstOrNull(),
+                            bestMoveAfterUci = res.bestMoveAfterUci
+                                ?: res.principalVariationsAfter.firstOrNull { it.rank == 1 }?.uciMoves?.firstOrNull()
                         )
                         if (res.classification == MoveClassification.BRILLIANT &&
                             activeVariationKey(_uiState.value) == varKey
@@ -2525,7 +3014,8 @@ class ChessLabViewModel @JvmOverloads constructor(
         scoreAfter: EngineScore?,
         pvsBefore: List<com.example.chesslab.chess.analysis.PrincipalVariation> = emptyList(),
         pvsAfter: List<com.example.chesslab.chess.analysis.PrincipalVariation> = emptyList(),
-        bestMoveBeforeUci: String? = null
+        bestMoveBeforeUci: String? = null,
+        bestMoveAfterUci: String? = null
     ) {
         _uiState.update { current ->
             if (token != variationRequestToken) return@update current
@@ -2535,6 +3025,9 @@ class ChessLabViewModel @JvmOverloads constructor(
             var nextFenPvs = current.fenPrincipalVariations
             if (pvsBefore.isNotEmpty()) nextFenPvs = nextFenPvs + (beforeNorm to pvsBefore)
             if (pvsAfter.isNotEmpty()) nextFenPvs = nextFenPvs + (afterNorm to pvsAfter)
+            var nextFenBestMoves = current.fenBestMoves
+            if (!bestMoveBeforeUci.isNullOrBlank()) nextFenBestMoves = nextFenBestMoves + (beforeNorm to bestMoveBeforeUci)
+            if (!bestMoveAfterUci.isNullOrBlank()) nextFenBestMoves = nextFenBestMoves + (afterNorm to bestMoveAfterUci)
             val nextVarFeedbacks = current.variationFeedbacks + (varKey to feedback)
             val nextVarBestMoves = if (!bestMoveBeforeUci.isNullOrBlank()) {
                 current.variationBestMoves + (varKey to bestMoveBeforeUci)
@@ -2545,6 +3038,7 @@ class ChessLabViewModel @JvmOverloads constructor(
             current.copy(
                 fenEvaluationScores = nextFenMap,
                 fenPrincipalVariations = nextFenPvs,
+                fenBestMoves = nextFenBestMoves,
                 variationFeedbacks = nextVarFeedbacks,
                 variationBestMoves = nextVarBestMoves,
                 lastMoveClassification = if (isViewingThisVariation) feedback.classification else current.lastMoveClassification,
@@ -2639,7 +3133,8 @@ class ChessLabViewModel @JvmOverloads constructor(
         closeImport: Boolean = false,
         showMultiPicker: Boolean = false,
         warnings: List<com.example.chesslab.chess.model.PgnWarning> = emptyList(),
-        suppressTerminalAutoShow: Boolean = false
+        suppressTerminalAutoShow: Boolean = false,
+        savedGameIdOverride: String? = null
     ) {
         val game = games.getOrElse(selectedIndex) { ChessGame.empty() }
         val effectiveExploring = isExploring && branch != null && branchOffset > 0
@@ -2721,7 +3216,7 @@ class ChessLabViewModel @JvmOverloads constructor(
                 lastMoveClassification = cachedClass,
                 lastEvaluationScore = cachedEval,
                 currentMoveFeedback = feedback,
-                currentSavedGameId = computeActiveSavedGameId(game, selectedIndex)
+                currentSavedGameId = savedGameIdOverride ?: computeActiveSavedGameId(game, selectedIndex)
             )
             next.copy(
                 detectedOpening = computeDetectedOpening(next),
@@ -2822,8 +3317,12 @@ class ChessLabViewModel @JvmOverloads constructor(
         val finalStatus = state.game.moves.lastOrNull()?.statusAfter
             ?: ChessRules.evaluateStatus(state.game.initialPosition)
         val boardOutcome = GameOutcomeResolver.encodeBoardOutcome(finalStatus)
+        val existingById = state.currentSavedGameId?.let { id ->
+            state.savedGames.firstOrNull { it.id == id }
+        }
+        val computedId = SavedGamesStore.computeId(raw, state.selectedGameIndex)
         val record = SavedGameRecord(
-            id = SavedGamesStore.computeId(raw, state.selectedGameIndex),
+            id = existingById?.id ?: computedId,
             rawPgn = raw,
             selectedGameIndex = state.selectedGameIndex,
             white = state.game.headers.white.ifBlank { "White" },
@@ -2840,7 +3339,11 @@ class ChessLabViewModel @JvmOverloads constructor(
             whiteAcpl = summary.whiteAcpl,
             blackAcpl = summary.blackAcpl,
             lastReviewedAtMs = System.currentTimeMillis(),
-            boardOutcome = boardOutcome
+            boardOutcome = boardOutcome,
+            source = existingById?.source,
+            chessComUrl = existingById?.chessComUrl,
+            playerColor = existingById?.playerColor,
+            datePlayedMs = existingById?.datePlayedMs
         )
         viewModelScope.launch(analysisDispatcher) {
             val updated = runCatching { savedGamesStore.upsert(record) }.getOrNull() ?: return@launch
